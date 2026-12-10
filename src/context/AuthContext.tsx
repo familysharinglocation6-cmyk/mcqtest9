@@ -1,9 +1,17 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
+  EmailAuthProvider,
   User,
+  createUserWithEmailAndPassword,
+  linkWithCredential,
   onAuthStateChanged,
+  reauthenticateWithPopup,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
 } from 'firebase/auth';
 import {
   doc,
@@ -20,6 +28,7 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isMainAdminEmail,
 } from '../lib/firebase';
 import {
   GradeLevel,
@@ -48,6 +57,7 @@ interface RegisterPayload {
   grade: GradeLevel | 'All';
   subject: SubjectName | 'All';
   identifier: string;
+  authUser?: User;
 }
 
 interface AuthContextValue {
@@ -58,8 +68,19 @@ interface AuthContextValue {
   isAdmin: boolean;
   isMainAdmin: boolean;
   isPausedAdmin: boolean;
+  hasPasswordProvider: boolean;
   systemSettings: SystemSettings;
   signInWithGoogle: () => Promise<User>;
+  signInWithEmailPassword: (email: string, password: string) => Promise<User>;
+  registerWithEmailPassword: (
+    email: string,
+    password: string,
+    displayName: string,
+  ) => Promise<User>;
+  sendPasswordReset: (email: string) => Promise<void>;
+  sendCurrentUserVerificationEmail: () => Promise<void>;
+  reloadCurrentUser: () => Promise<boolean>;
+  linkPasswordToCurrentUser: (password: string) => Promise<void>;
   registerRoleAccount: (payload: RegisterPayload) => Promise<UserAccount>;
   updateOwnStudentClass: (grade: GradeLevel) => Promise<void>;
   ensureBootstrappedAdmin: (user: User) => Promise<boolean>;
@@ -76,6 +97,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [hasAdminDoc, setHasAdminDoc] = useState(false);
   const [adminDocStatus, setAdminDocStatus] = useState<'active' | 'paused' | null>(null);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(DEFAULT_SYSTEM_SETTINGS);
+  const [authRefreshTick, setAuthRefreshTick] = useState(0);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
@@ -155,9 +177,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, firebaseUser]);
 
+  const hasPasswordProvider = Boolean(
+    authRefreshTick >= 0 &&
+      firebaseUser?.providerData?.some((p) => p.providerId === 'password'),
+  );
+
   const isMainAdmin =
-    Boolean(firebaseUser?.emailVerified) &&
-    Boolean(firebaseUser?.email && BOOTSTRAPPED_ADMIN_EMAILS.includes(firebaseUser.email.toLowerCase()));
+    Boolean(authRefreshTick >= 0 && firebaseUser?.emailVerified) &&
+    isMainAdminEmail(firebaseUser?.email);
 
   const isPausedAdmin = Boolean(
     !isMainAdmin &&
@@ -167,7 +194,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isAdmin = Boolean(
     isMainAdmin ||
-      (hasAdminDoc && adminDocStatus !== 'paused' && userProfile?.status !== 'paused'),
+      (hasAdminDoc &&
+        Boolean(firebaseUser?.emailVerified) &&
+        adminDocStatus !== 'paused' &&
+        userProfile?.status !== 'paused' &&
+        userProfile?.status !== 'rejected'),
   );
 
   async function signInWithGoogle(): Promise<User> {
@@ -176,12 +207,92 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return result.user;
   }
 
+  async function signInWithEmailPassword(email: string, password: string): Promise<User> {
+    const cleanEmail = email.trim().toLowerCase();
+    const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
+    setAuthRefreshTick((t) => t + 1);
+    return result.user;
+  }
+
+  async function registerWithEmailPassword(
+    email: string,
+    password: string,
+    displayName: string,
+  ): Promise<User> {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = displayName.trim().slice(0, MAX_NAME_LENGTH);
+    const result = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+    if (cleanName.length >= 2) {
+      try {
+        await updateProfile(result.user, { displayName: cleanName });
+      } catch {
+        // Ignore profile display name update failure
+      }
+    }
+    try {
+      await sendEmailVerification(result.user);
+    } catch {
+      // Verification email is best-effort for pending student/teacher registrations
+    }
+    setAuthRefreshTick((t) => t + 1);
+    return result.user;
+  }
+
+  async function sendPasswordReset(email: string): Promise<void> {
+    const cleanEmail = email.trim().toLowerCase();
+    await sendPasswordResetEmail(auth, cleanEmail);
+  }
+
+  async function sendCurrentUserVerificationEmail(): Promise<void> {
+    if (!auth.currentUser) {
+      throw new Error('No signed-in account found.');
+    }
+    await sendEmailVerification(auth.currentUser);
+  }
+
+  async function reloadCurrentUser(): Promise<boolean> {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    setFirebaseUser(auth.currentUser);
+    setAuthRefreshTick((t) => t + 1);
+    return Boolean(auth.currentUser.emailVerified);
+  }
+
+  async function linkPasswordToCurrentUser(password: string): Promise<void> {
+    const current = auth.currentUser;
+    if (!current || !current.email) {
+      throw new Error('You must be signed in with an email address first.');
+    }
+    if (current.providerData.some((p) => p.providerId === 'password')) {
+      throw new Error('Email & Password login is already enabled for this account.');
+    }
+    const cred = EmailAuthProvider.credential(current.email, password);
+    try {
+      await linkWithCredential(current, cred);
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code ?? '';
+      if (code === 'auth/requires-recent-login') {
+        await reauthenticateWithPopup(current, googleProvider);
+        await linkWithCredential(current, cred);
+      } else {
+        throw err;
+      }
+    }
+    setAuthRefreshTick((t) => t + 1);
+  }
+
   async function ensureBootstrappedAdmin(user: User): Promise<boolean> {
-    const isSuperAdmin = Boolean(
-      user.emailVerified &&
-      user.email &&
-      BOOTSTRAPPED_ADMIN_EMAILS.includes(user.email.toLowerCase()),
+    const isOwnerMainAdmin = Boolean(
+      user.emailVerified && isMainAdminEmail(user.email),
     );
+    const isSecondaryBootstrapped = Boolean(
+      user.emailVerified &&
+        user.email &&
+        !isOwnerMainAdmin &&
+        BOOTSTRAPPED_ADMIN_EMAILS.includes(user.email.toLowerCase()),
+    );
+
     let adminRecordExists = false;
     let adminRecordPaused = false;
     try {
@@ -195,11 +306,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       handleFirestoreError(error, OperationType.GET, `admins/${user.uid}`);
     }
 
-    if (!isSuperAdmin && (!adminRecordExists || adminRecordPaused)) {
+    if (!isOwnerMainAdmin && adminRecordPaused) {
       return false;
     }
 
-    if (!adminRecordExists && isSuperAdmin) {
+    let userSnap;
+    try {
+      userSnap = await getDoc(doc(db, 'users', user.uid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
+    }
+
+    const existingUserData = userSnap.exists()
+      ? (userSnap.data() as UserAccount)
+      : null;
+
+    if (
+      !isOwnerMainAdmin &&
+      existingUserData &&
+      (existingUserData.status === 'paused' ||
+        existingUserData.status === 'rejected' ||
+        existingUserData.role !== 'admin')
+    ) {
+      return false;
+    }
+
+    if (!isOwnerMainAdmin && !isSecondaryBootstrapped && !adminRecordExists) {
+      return false;
+    }
+
+    if (!adminRecordExists && (isOwnerMainAdmin || isSecondaryBootstrapped)) {
       try {
         await setDoc(doc(db, 'admins', user.uid), {
           uid: user.uid,
@@ -215,7 +351,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     try {
-      const userSnap = await getDoc(doc(db, 'users', user.uid));
       if (!userSnap.exists()) {
         await setDoc(doc(db, 'users', user.uid), {
           uid: user.uid,
@@ -225,11 +360,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           status: 'approved',
           grade: 'All',
           subject: 'All',
-          identifier: 'ADMIN-01',
+          identifier: isOwnerMainAdmin ? 'ADMIN-01' : 'ADMIN',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-      } else if (isSuperAdmin) {
+      } else if (isOwnerMainAdmin) {
         const existingData = userSnap.data() as UserAccount;
         if (existingData.role !== 'admin' || existingData.status !== 'approved') {
           await updateDoc(doc(db, 'users', user.uid), {
@@ -238,11 +373,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             approvedBy: 'system_bootstrap',
             updatedAt: serverTimestamp(),
           });
-        }
-      } else {
-        const existingData = userSnap.data() as UserAccount;
-        if (existingData.status === 'paused') {
-          return false;
         }
       }
     } catch (error) {
@@ -272,7 +402,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function registerRoleAccount(payload: RegisterPayload): Promise<UserAccount> {
-    const user = auth.currentUser ?? (await signInWithGoogle());
+    const user = payload.authUser ?? auth.currentUser ?? (await signInWithGoogle());
     const userRef = doc(db, 'users', user.uid);
     let existingSnap;
     try {
@@ -296,7 +426,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const newAccount: UserAccount = {
       uid: user.uid,
-      email: user.email ?? '',
+      email: (user.email ?? '').trim().toLowerCase(),
       fullName: cleanName.length >= 2 ? cleanName : (user.displayName || 'Applicant').slice(0, MAX_NAME_LENGTH),
       role: payload.role,
       status: 'pending',
@@ -348,8 +478,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAdmin,
         isMainAdmin,
         isPausedAdmin,
+        hasPasswordProvider,
         systemSettings,
         signInWithGoogle,
+        signInWithEmailPassword,
+        registerWithEmailPassword,
+        sendPasswordReset,
+        sendCurrentUserVerificationEmail,
+        reloadCurrentUser,
+        linkPasswordToCurrentUser,
         registerRoleAccount,
         updateOwnStudentClass,
         ensureBootstrappedAdmin,

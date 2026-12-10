@@ -26,11 +26,17 @@ export type SubjectName =
 
 export type UserRole = 'student' | 'teacher' | 'admin';
 export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'paused';
-export type ResultMode = 'instant' | 'admin_review';
+export type ResultMode = 'instant' | 'admin_review' | 'instant_per_question';
 export type TestAccessMode = 'instant_open' | 'scheduled_window';
 export type DifficultyTier = 'Standard' | 'Conceptual' | 'Board Exam';
-export type TestDeliveryOverride = 'inherit' | 'instant' | 'admin_review';
+export type TestDeliveryOverride = 'inherit' | 'instant' | 'admin_review' | 'instant_per_question';
 export type ExamBoard = 'fbise_nbf' | 'punjab_ptb';
+
+export function getResultModeShortLabel(mode: ResultMode): string {
+  if (mode === 'instant_per_question') return 'Option 3: Live Check (Green/Red)';
+  if (mode === 'admin_review') return 'Option 2: Admin Review';
+  return 'Option 1: Instant';
+}
 
 export const EXAM_BOARDS: Array<{
   value: ExamBoard;
@@ -170,6 +176,11 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
       'Entrepreneurship in Digital Age',
     ],
     English: [
+      'FBISE Framework: Unseen Prose Comprehension & Inference',
+      'FBISE Framework: Poetry Stanza, Paraphrase & Poetic Devices',
+      'FBISE Framework: Applied Grammar, Clauses & Conditionals',
+      'FBISE Framework: Active/Passive, Narration & Punctuation',
+      'FBISE Framework: Formal Letter, Application, Dialogue & Essay',
       'Unit 1: Hazrat Muhammad Rasulullah (SAW) – A Mercy for All Creation',
       'Unit 2: The Art of Muslim Women’s Entrepreneurship',
       'Unit 3: Modern World and Age of Digital Globalization',
@@ -182,21 +193,18 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
       'Unit 10: Two Mothers Remembered (Poem)',
       'Unit 11: The Metamorphosis',
       'Unit 12: Good Health and Well-being',
-      'Grammar, Comprehension, Figures of Speech & Writing Skills',
     ],
     Urdu: [
-      'حمد (نظم)',
-      'نعت (نظم)',
-      'ہجرتِ نبوی (صلی اللہ علیہ وآلہ وسلم)',
-      'مرزا غالب کے عادات و خصائل',
-      'کاہلی (سر سید احمد خان)',
-      'شاعروں کے لطیفے',
-      'نصوح اور سلیم کی گفتگو',
-      'پنچائیت (منشی پریم چند)',
-      'آرام و سکون',
-      'قدرِ ایاز',
-      'برسات کی بہاریں / پیوستہ رہ شجر سے',
-      'اردو قواعد، محاورات، مترادفات و متضادات',
+      'فیڈرل بورڈ فریم ورک: غیر درسی نثری تفہیمِ عبارت مع سوالات',
+      'فیڈرل بورڈ فریم ورک: شعری تفہیم، مرکزی خیال اور تشریح',
+      'فیڈرل بورڈ فریم ورک: قواعد، علمِ بیان (تشبیہ، استعارہ، تلمیح، کنایہ) و اصنافِ سخن',
+      'فیڈرل بورڈ فریم ورک: خط، درخواست، مکالمہ، محاورات و مضمون نویسی',
+      'نثری مرقع: اخلاقِ حسنہ (سید سلیمان ندوی)',
+      'نثری مرقع: کتبہ (غلام عباس)',
+      'نثری مرقع: بھیڑیا (فاروق سرور)',
+      'نثری مرقع: آرام و سکون (امتیاز علی تاج)',
+      'نثری مرقع: کلیم اور مرزا ظاہر دار بیگ (ڈپٹی نذیر احمد)',
+      'حمد، نعت، نظمیں و غزلیات (این بی ایف نصاب)',
     ],
     Islamiat: [
       'القرآن الکریم (تعارف، حفاظت و فضائل)',
@@ -305,44 +313,48 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
   },
   '10th': {
     Physics: [
-      'Heat Capacity and Modes of Heat Transfer',
-      'Thermal Expansion and Change of State',
-      'Waves and Simple Harmonic Motion',
-      'Sound',
-      'Geometrical Optics',
-      'Electrostatics',
-      'Current Electricity',
-      'Electromagnetism',
-      'Basic Electronics & ICT',
-      'Atomic and Nuclear Physics',
+      'Ch 10: Heat Capacity and Modes of Heat Transfer',
+      'Ch 11: Thermal Expansion and Change of State',
+      'Ch 12: Waves',
+      'Ch 13: Sound',
+      'Ch 14: Optics',
+      'Ch 15: Electrostatics',
+      'Ch 16: Current Electricity',
+      'Ch 17: Electric Circuits',
+      'Ch 18: Electronics',
+      'Ch 19: Electromagnetism',
+      'Ch 20: Electromagnetic Waves & Atomic Physics',
+      'Ch 21: Nuclear Physics',
     ],
     Chemistry: [
-      'History of Chemistry & Matter',
-      'Stoichiometry',
-      'Electrochemistry',
-      'Reaction Kinetics',
-      'Chemical Equilibrium',
-      'Acids, Bases and Salts',
-      'Nitrogen, Sulphur and Metals',
-      'Organic Chemistry',
-      'Hydrocarbons',
-      'Hydroxy & Carboxylic Compounds',
-      'Polymers & Biochemistry',
-      'Environmental Chemistry (Atmosphere & Water)',
-      'Chemical Industries',
+      'Ch 1: History of Chemistry',
+      'Ch 2: Matter',
+      'Ch 3: Stoichiometry',
+      'Ch 4: Electrochemistry',
+      'Ch 5: Reaction Kinetics',
+      'Ch 6: Acids, Bases and Salts',
+      'Ch 7: Nitrogen, Sulphur and Metals',
+      'Ch 8: Organic Chemistry',
+      'Ch 9: Hydrocarbons',
+      'Ch 10: Hydroxy Compounds',
+      'Ch 11: Carboxylic Compounds',
+      'Ch 12: Polymers',
+      'Ch 13: Biochemistry',
+      'Ch 14: Environmental Chemistry (Atmosphere & Water)',
+      'Ch 15: Chemical Industries',
     ],
     Biology: [
-      'Digestive System',
-      'Circulatory System',
-      'Respiratory System',
-      'Urinary System & Homeostasis',
-      'Nervous System & Coordination',
-      'Support and Movement',
-      'Reproduction',
-      'Inheritance & Genetics',
-      'Biotechnology',
-      'Man and His Environment',
-      'Pharmacology & Diseases',
+      'Ch 1: Digestive System',
+      'Ch 2: Circulatory System',
+      'Ch 3: Respiratory System',
+      'Ch 4: Urinary System',
+      'Ch 5: Nervous System & Coordination',
+      'Ch 6: Animal Reproduction',
+      'Ch 7: Inheritance',
+      'Ch 8: Diseases',
+      'Ch 9: Immunity and The Immune System',
+      'Ch 10: Biotechnology',
+      'Ch 11: Biostatistics and Data Handling',
     ],
     Math: [
       'Complex Numbers',
@@ -368,6 +380,10 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
       'Database Basics & Web Applications',
     ],
     English: [
+      'FBISE Framework: Unseen Prose Comprehension & Inference',
+      'FBISE Framework: Poetry Stanza, Paraphrase & Poetic Devices',
+      'FBISE Framework: Applied Grammar, Narration & Voice',
+      'FBISE Framework: Formal Letter, Essay, Translation & Correction',
       'Unit 1: Animal Rights in Islam: Showing Compassion',
       'Unit 2: Cultural Festivals of Pakistan: Unity in Diversity',
       'Unit 3: Media Literacy in the Modern Age',
@@ -380,21 +396,18 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
       'Unit 10: Earth and Environment',
       'Unit 11: Adventure Sports',
       'Unit 12: Importance of Life Skills',
-      'Grammar, Direct/Indirect Narration & Comprehension',
     ],
     Urdu: [
-      'حمد و نعت (نظم)',
-      'مرزا محمد سعید',
-      'نظریۂ پاکستان',
-      'پرستان کی شہزادی',
-      'اردو ادب میں عید الفطر',
-      'مجھے میرے دوستوں سے بچاؤ',
-      'ملمع (حاجرہ مسرور)',
-      'چغل خور / نام دیو مالی',
-      'علی بخش / استنبول',
-      'فاطمہ بنتِ عبداللہ / کسان (نظمیں)',
-      'غزلیات (حسرت موہانی، جگر مراد آبادی، فراق)',
-      'قواعد، مرکبات، اصنافِ سخن اور محاورات',
+      'فیڈرل بورڈ فریم ورک: غیر درسی نثری تفہیمِ عبارت مع سوالات',
+      'فیڈرل بورڈ فریم ورک: شعری تفہیم، مرکزی خیال اور تشریح',
+      'فیڈرل بورڈ فریم ورک: قواعد، مرکبات، علمِ بیان و اصنافِ سخن',
+      'فیڈرل بورڈ فریم ورک: خط، درخواست، مکالمہ، سیاق و سباق و مضمون',
+      'نثری مرقع: اخلاقِ نبوی ﷺ (شبلی نعمانی)',
+      'نثری مرقع: محسنِ محلہ (اشفاق احمد)',
+      'نثری مرقع: کفارہ (منشی پریم چند)',
+      'نثری مرقع: چغل خور (شفیق عقیل)',
+      'نثری مرقع: کچھ ذریعۂ تعلیم کے بارے میں (ڈاکٹر ابواللیث صدیقی)',
+      'حمد، نعت، نظمیں و غزلیات (این بی ایف نصاب)',
     ],
     Islamiat: [
       'سورۃ الاحزاب و سورۃ الممتحنہ (قرآنی احکام)',
@@ -538,30 +551,35 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
       'Energy',
     ],
     Biology: [
-      'Cell Structure and Function',
-      'Biological Molecules',
-      'Enzymes',
-      'Bioenergetics',
-      'Acellular Life',
-      'Prokaryotes',
-      'Protists and Fungi',
-      'Diversity Among Plants',
-      'Diversity Among Animals',
-      'Form and Functions in Plants',
-      'Digestion',
-      'Circulation',
-      'Immunity',
+      'Ch 1: Cells and Sub-Cellular Organelles',
+      'Ch 2: Molecular Biology',
+      'Ch 3: Enzymes',
+      'Ch 4: Bioenergetics',
+      'Ch 5: Acellular Life',
+      'Ch 6: Prokaryotes',
+      'Ch 7: Protista and Fungi',
+      'Ch 8: Kingdom Plantae',
+      'Ch 9: Diversity in Plant Functions',
+      'Ch 10: Animalia',
+      'Ch 11: Reproduction',
+      'Ch 12: Inheritance',
+      'Ch 13: Chromosome and DNA',
+      'Ch 14: Evolution',
+      'Ch 15: Ecology',
     ],
     Math: [
-      'Complex Numbers',
-      'Matrices and Determinants',
-      'Vectors',
-      'Sequences and Series',
-      'Polynomials',
-      'Permutation and Combination',
-      'Mathematical Induction and Binomial Theorem',
-      'Fundamentals of Trigonometry',
-      'Trigonometric Functions',
+      'Ch 1: Complex Numbers',
+      'Ch 2: Matrices and Determinants',
+      'Ch 3: Vectors',
+      'Ch 4: Sequences and Series',
+      'Ch 5: Polynomials',
+      'Ch 6: Permutation and Combination',
+      'Ch 7: Mathematical Induction and Binomial Theorem',
+      'Ch 8: Fundamentals of Trigonometry',
+      'Ch 9: Trigonometric Functions',
+      'Ch 10: Trigonometric Identities',
+      'Ch 11: Trigonometric Functions and Their Graphs',
+      'Ch 12: Limit and Continuity',
     ],
     'Computer Science': [
       'Computer Systems',
@@ -574,6 +592,10 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
       'Entrepreneurship in Digital Age',
     ],
     English: [
+      'FBISE Framework: Unseen Prose Comprehension & Précis',
+      'FBISE Framework: Poetry Stanza Paraphrase & Literary Devices',
+      'FBISE Framework: Advanced Grammar, Clauses & Transitional Devices',
+      'FBISE Framework: Formal Letter, CV, Report, Essay & Editing',
       'Unit 1: Family Values in Pakistan',
       'Unit 2: Shooting Stars (Hal Borland)',
       'Unit 3: The Wind (Poem by R.L. Stevenson)',
@@ -591,23 +613,19 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
       'Unit 15: The Ninny (Anton Chekhov)',
       'Unit 16: Fourteen (One-Act Play)',
       'Unit 17: The Last Leaf (O. Henry)',
-      'Grammar, Synonyms, Figures of Speech & Precis Writing',
     ],
     Urdu: [
+      'فیڈرل بورڈ فریم ورک: غیر درسی نثری تفہیمِ عبارت مع سوالات',
+      'فیڈرل بورڈ فریم ورک: شعری تفہیم و تشریح (نظم و غزل)',
+      'فیڈرل بورڈ فریم ورک: علمِ بیان، علمِ بدیع، مطابقت و قواعد',
+      'فیڈرل بورڈ فریم ورک: تلخیص، روداد، مکالمہ، درخواست و مضمون',
       'حمد و نعت',
-      'اخلاقِ حسنہ (سیرت نگاری)',
-      'اسوۂ حسنہ (صلی اللہ علیہ وآلہ وسلم)',
+      'اخلاقِ حسنہ و اسوۂ حسنہ ﷺ',
       'اپنی مدد آپ (سر سید احمد خان)',
       'نیا قانون (سعادت حسن منٹو)',
-      'تاریخ کا کفن',
-      'ابو القاسم زہراوی',
-      'ادیب کی عزت',
-      'اوور کوٹ (غلام عباس)',
-      'سفارش (احمد ندیم قاسمی)',
+      'اوور کوٹ (غلام عباس) و سفارش (احمد ندیم قاسمی)',
       'مکتوباتِ غالب و مکتوباتِ اقبال',
-      'نظمیں (توحید، تسلیم و رضا، مستقبل کی جھلک)',
-      'غزلیات (میر تقی میر، آتش، مومن، داغ)',
-      'علمِ بیان، علمِ بدیع، تلخیص، مکالمہ اور روداد نویسی',
+      'نظمیں و غزلیات (این بی ایف گیارہویں نصاب)',
     ],
     Islamiat: [
       'توحید، رسالت، ملائکہ اور کتبِ سماویہ',
@@ -711,82 +729,86 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
   },
   '2nd Year': {
     Physics: [
-      'Gravitation',
-      'Statistical Mechanics and Thermodynamics',
-      'Simple Harmonic Motion',
-      'Diffraction and Interference',
-      'Electric Potential and Capacitor',
-      'Alternating Current',
-      'Quantum Physics',
-      'Nuclear Physics',
-      'Cosmology',
-      'Earth’s Climate',
-      'Medical Imaging',
-      'Nature of Science: A Debate',
+      'Ch 15: Gravitation',
+      'Ch 16: Statistical Mechanics and Thermodynamics',
+      'Ch 17: Simple Harmonic Motion',
+      'Ch 18: Diffraction and Interference',
+      'Ch 19: Electric Potential and Capacitor',
+      'Ch 20: Alternating Current',
+      'Ch 21: Quantum Physics',
+      'Ch 22: Nuclear Physics',
+      'Ch 23: Cosmology',
+      'Ch 24: Earth’s Climate',
+      'Ch 25: Medical Imaging',
+      'Ch 26: Nature of Science: A Debate',
     ],
     Chemistry: [
-      'Periodic Classification of Elements & Periodicity',
-      'Theories of Covalent Bonding',
-      'Chemical Energetics',
-      'Electrochemistry',
-      'Reaction Kinetics',
-      'Chemical Equilibrium',
-      'Ionic Equilibrium',
-      'Solution and Colloids',
-      'Transition Elements',
-      'Group IIIA and Group IVA Elements',
-      'Group VA and Group VIA Elements',
-      'Group VIIA and Group VIIIA Elements',
-      'Chemistry of Hydrocarbons',
-      'Alkyl Halides',
-      'Alcohols, Phenols, and Ethers',
-      'Aldehydes and Ketones',
-      'Carboxylic Acids',
-      'Amines',
-      'Macromolecules',
-      'Biochemistry',
-      'Environmental Chemistry',
-      'Nuclear Chemistry',
-      'Common Chemical Industries in Pakistan',
+      'Ch 1: Ethics and Values in Chemistry',
+      'Ch 2: Electrochemistry',
+      'Ch 3: Chemical Equilibria',
+      'Ch 4: Acid-base Chemistry',
+      'Ch 5: Group 2 Elements',
+      'Ch 6: The Transition Metals',
+      'Ch 7: Organic Chemistry',
+      'Ch 8: Hydrocarbons',
+      'Ch 9: Halogenoalkanes',
+      'Ch 10: Hydroxy Compounds',
+      'Ch 11: Carbonyl Compounds',
+      'Ch 12: Nitrogen Compounds',
+      'Ch 13: Polymers',
+      'Ch 14: Organic Synthesis',
+      'Ch 15: Biochemistry',
+      'Ch 16: Empirical Data Collection and Analysis',
+      'Ch 17: Qualitative Analysis (Mass Spectrometry)',
+      'Ch 18: Spectroscopy',
+      'Ch 19: Chromatography',
+      'Ch 20: Materials',
+      'Ch 21: Medicine',
+      'Ch 22: Agriculture',
+      'Ch 23: Industry',
     ],
     Biology: [
-      'Digestive System of Man',
-      'Blood Circulatory System of Man',
-      'Respiratory System of Man',
-      'Urinary System of Man',
-      'Nervous System of Man',
-      'Endocrine System of Man',
-      'Skeletal System of Man',
-      'Reproduction',
-      'Development and Aging',
-      'Inheritance',
-      'Chromosome and DNA',
-      'Evolution',
-      'Biotechnology',
-      'Man and His Environment',
+      'Ch 1: Digestive System of Man',
+      'Ch 2: Blood Circulatory System of Man',
+      'Ch 3: Respiratory System of Man',
+      'Ch 4: Urinary System of Man',
+      'Ch 5: Nervous System of Man',
+      'Ch 6: Endocrine System of Man',
+      'Ch 7: Skeletal System of Man',
+      'Ch 8: Thermoregulation and Homeostasis',
+      'Ch 9: Immunity',
+      'Ch 10: Biotechnology',
+      'Ch 11: Biostatistics and Data Handling',
+      'Ch 12: Structural Biology and Computational Biology',
+      'Ch 13: Climate Change',
+      'Ch 14: Selected Topics (Biowarfare, Biodefense & Omics)',
+      'Ch 15: Pharmacological Drugs',
     ],
     Math: [
-      'Graphical Representation of Functions',
-      'Further Differentiation',
-      'Integration',
-      'Differential Equations',
-      'Analytical Geometry',
-      'Conic Section',
-      'Kinematics',
-      'Numerical Methods',
-      'Inverse Trigonometric Functions and Their Graphs',
-      'Solution of Trigonometric Equations',
-      'Vector Valued Functions and Their Differentiation',
+      'Ch 1: Functions and Graphs',
+      'Ch 2: Limit, Continuity and Derivative',
+      'Ch 3: Integration',
+      'Ch 4: Differential Equations',
+      'Ch 5: Kinematics of Motion in a Straight Line',
+      'Ch 6: Analytical Geometry',
+      'Ch 7: Conic Section',
+      'Ch 8: Inverse Trigonometric Functions and Their Graphs',
+      'Ch 9: Solution of Trigonometric Equations',
+      'Ch 10: Numerical Methods',
     ],
     'Computer Science': [
-      'Computer Systems (HCI & Usability)',
-      'Computational Thinking',
-      'Programming Fundamentals (Python & Databases)',
-      'Data and Analysis (Machine Learning)',
-      'Applications of Computer Science (IoT, Blockchain, Cloud & Neural Networks)',
-      'Impacts of Computing (Ethics, Law & Security)',
+      'Ch 1: Computer Systems (HCI & Usability)',
+      'Ch 2: Computational Thinking and Algorithms',
+      'Ch 3: Programming Fundamentals (Python & Databases)',
+      'Ch 4: Data and Analysis (Machine Learning)',
+      'Ch 5: Applications of Computer Science (IoT, Blockchain, Cloud & Neural Networks)',
+      'Ch 6: Impacts of Computing (Ethics, Law & Security)',
     ],
     English: [
+      'FBISE Framework: Unseen Prose Comprehension & Précis',
+      'FBISE Framework: Poetry Stanza Paraphrase & Literary Criticism',
+      'FBISE Framework: Advanced Grammar, Idioms & Sentence Correction',
+      'FBISE Framework: Report Writing, Formal Letter & Argumentative Essay',
       'Unit 1: Lingkuan Gorge (Tu Peng Cheng)',
       'Unit 2: Population Explosion in Pakistan',
       'Unit 3: The Income-Tax Man (Mark Twain)',
@@ -802,21 +824,17 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
       'Unit 13: After Twenty Years (O. Henry)',
       'Unit 14: The Solitary Reaper (Poem by William Wordsworth)',
       'Unit 15: The Pearl (John Steinbeck — Novel)',
-      'Idioms, Phrasal Verbs, Sentence Correction & Essays',
     ],
     Urdu: [
-      'حمد و نعت',
-      'مناقبِ عمر بن عبدالعزیز',
-      'تشكيلِ پاكستان',
-      'نواب محسن الملک',
-      'محنت پسند خردمند',
-      'اکبری کی حماقتیں',
-      'قرطبہ کا قاضی / دستک (افسانہ و ڈراما)',
-      'موا صلات کے جدید ذرائع',
-      'ہوائی / ایوب عباسی',
-      'نظمیں (سراغِ راہ، تغیر، آدمی نامہ، طلوعِ اسلام)',
-      'غزلیات (خواجہ میر درد، غالب، اقبال، فیض، ناصر کاظمی)',
-      'مطابقت، حروفِ جار و عطف، ضرب الامثال و قواعد',
+      'فیڈرل بورڈ فریم ورک: غیر درسی نثری تفہیمِ عبارت مع سوالات',
+      'فیڈرل بورڈ فریم ورک: شعری تفہیم و تشریح (نظم و غزل)',
+      'فیڈرل بورڈ فریم ورک: مطابقت، حروفِ جار و عطف، علمِ بیان و ضرب الامثال',
+      'فیڈرل بورڈ فریم ورک: تلخیص، روداد، خط و مضمون نویسی',
+      'نثری مرقع: کمالِ نفس اور مکارمِ اخلاق / محشر / ماں جی',
+      'نثری مرقع: رستم و سہراب / کافی (مشتاق احمد یوسفی) / مینار',
+      'نثری مرقع: شروع قصے کا (میر امن) / بہادر خان کی سرگزشت',
+      'نظمیں (حمد، نعت، نثار میں تری گلیوں کے، نئی نسل کا نوحہ)',
+      'غزلیات (میر، غالب، اقبال، فیض و ناصر کاظمی)',
     ],
     Islamiat: [
       'قرآن مجید کی منتخب آیات (سورۃ البقرہ و سورۃ الحجرات)',
@@ -826,12 +844,18 @@ export const SYLLABUS_CHAPTERS: Record<GradeLevel, Record<SubjectName, string[]>
       'مشاہیرِ اسلام (امام ابو حنیفہ، امام غزالی، شاہ ولی اللہ)',
     ],
     'Pakistan Studies': [
-      'Ideology of Pakistan and Two-Nation Theory',
-      'History and Consolidation of Pakistan',
-      '1973 Constitution and Human Rights',
-      'Economic Planning, Agriculture and Industry',
-      'Culture, Languages and National Integration',
-      'Foreign Policy of Pakistan & Global Organizations',
+      'Ch 1: Ideological Basis of Pakistan',
+      'Ch 2: Political Developments in Pakistan',
+      'Ch 3: Land of Pakistan and Environmental Hazards',
+      'Ch 4: Natural Vegetation and Forests of Pakistan',
+      'Ch 5: Mineral, Power Resources and Telecommunication',
+      'Ch 6: Cultural Heritage of Pakistan',
+      'Ch 7: National Integration and Social Cohesion',
+      'Ch 8: Recreation and Tourism',
+      'Ch 9: Constitutional Development',
+      'Ch 10: Rights and Responsibilities',
+      'Ch 11: Foreign Policy of Pakistan',
+      'Ch 12: Pakistan and International Organizations',
     ],
     'General Science': [
       'Biotechnology and Genetic Engineering',
@@ -949,6 +973,9 @@ export interface MCQQuestion {
   correctIndex: number;
   explanation: string;
   topicTag: string;
+  scenarioId?: string;
+  scenarioTitle?: string;
+  scenarioText?: string;
 }
 
 export interface SubjectiveQuestion {
@@ -1012,6 +1039,8 @@ export interface MCQTest {
   durationMinutes: number;
   questionCount: number;
   marksPerQuestion?: number;
+  negativeMarking?: boolean;
+  negativeMarksPerWrong?: number;
   questions: MCQQuestion[];
   shortQuestionCount?: number;
   longQuestionCount?: number;
@@ -1022,6 +1051,7 @@ export interface MCQTest {
   sectionATimeMinutes?: number;
   patternLabel?: string;
   deliveryMode: TestDeliveryOverride;
+  shuffleQuestions?: boolean;
   isActive: boolean;
   scheduledReleaseAt: string;
   scheduledEndAt?: string;
@@ -1049,6 +1079,8 @@ export interface TestAttempt {
   score: number;
   totalQuestions: number;
   marksPerQuestion?: number;
+  negativeMarking?: boolean;
+  negativeMarksPerWrong?: number;
   obtainedMarks?: number;
   totalMarks?: number;
   percentage: number;
@@ -1085,8 +1117,98 @@ export function getAttemptBreakdown(
   return { total, attempted, correct, wrong, skipped };
 }
 
+export function calculateMcqNetMarks(input: {
+  answers: number[];
+  questions: MCQQuestion[];
+  marksPerQuestion?: number;
+  negativeMarking?: boolean;
+  negativeMarksPerWrong?: number;
+}): {
+  score: number;
+  wrongCount: number;
+  skippedCount: number;
+  marksPerQuestion: number;
+  negativeMarking: boolean;
+  negativeMarksPerWrong: number;
+  obtainedMarks: number;
+  totalMarks: number;
+  percentage: number;
+} {
+  const totalQuestions = input.questions.length;
+  let score = 0;
+  let wrongCount = 0;
+  let skippedCount = 0;
+
+  input.questions.forEach((q, idx) => {
+    const ans = input.answers[idx];
+    if (ans === q.correctIndex) {
+      score += 1;
+    } else if (typeof ans === 'number' && ans >= 0) {
+      wrongCount += 1;
+    } else {
+      skippedCount += 1;
+    }
+  });
+
+  const rawMarks = Number(input.marksPerQuestion);
+  const marksPerQuestion =
+    Number.isFinite(rawMarks) && rawMarks >= 0.25 && rawMarks <= 10
+      ? Math.round(rawMarks * 100) / 100
+      : 1;
+
+  const negativeMarking = Boolean(input.negativeMarking);
+  const rawPenalty = Number(input.negativeMarksPerWrong);
+  const negativeMarksPerWrong = negativeMarking
+    ? Number.isFinite(rawPenalty) && rawPenalty >= 0 && rawPenalty <= 10
+      ? Math.round(rawPenalty * 100) / 100
+      : 1
+    : 0;
+
+  const rawObtained = score * marksPerQuestion - wrongCount * negativeMarksPerWrong;
+  const obtainedMarks = Math.round(rawObtained * 100) / 100;
+  const totalMarks = Math.round(totalQuestions * marksPerQuestion * 100) / 100;
+  const percentage =
+    totalMarks > 0
+      ? Math.max(0, Math.min(100, Math.round((obtainedMarks / totalMarks) * 1000) / 10))
+      : 100;
+
+  return {
+    score,
+    wrongCount,
+    skippedCount,
+    marksPerQuestion,
+    negativeMarking,
+    negativeMarksPerWrong,
+    obtainedMarks,
+    totalMarks,
+    percentage,
+  };
+}
+
 export function isSingleStudentGrade(grade: unknown): grade is GradeLevel {
   return typeof grade === 'string' && (GRADES as string[]).includes(grade.trim());
 }
 
+export type TeacherActivityAction =
+  | 'paper_generated'
+  | 'pdf_downloaded'
+  | 'word_downloaded'
+  | 'paper_published'
+  | 'paper_saved_draft';
 
+export interface TeacherActivity {
+  id: string;
+  teacherId: string;
+  teacherName: string;
+  teacherEmail: string;
+  action: TeacherActivityAction;
+  paperTitle: string;
+  grade: GradeLevel;
+  subject: SubjectName;
+  board: ExamBoard;
+  mcqCount: number;
+  shortCount: number;
+  longCount: number;
+  testId: string;
+  createdAt?: unknown;
+}

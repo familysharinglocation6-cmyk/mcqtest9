@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -10,18 +10,24 @@ import {
   Monitor,
   ShieldAlert,
   ShieldCheck,
+  Shuffle,
   Smartphone,
   XCircle,
 } from 'lucide-react';
 import {
   MCQTest,
+  ResultMode,
   SystemSettings,
   TestAttempt,
   UserAccount,
+  calculateMcqNetMarks,
   getAttemptBreakdown,
+  getResultModeShortLabel,
 } from '../types';
 import { submitTestAttempt } from '../services/mcqService';
 import { getEffectiveTestEndMs } from '../utils/studentRecord';
+import { buildStudentMcqDisplayOrder, buildStudentSubjDisplayOrder } from '../utils/examShuffle';
+import { MathText } from './MathText';
 
 interface TestRunnerProps {
   test: MCQTest;
@@ -49,12 +55,64 @@ export function TestRunner({
   const hasMcqs = test.questions.length > 0;
   const hasSubjective = shortQuestions.length > 0 || longQuestions.length > 0;
 
-  const [currentIdx, setCurrentIdx] = useState(0);
+  const effectiveMode: ResultMode =
+    test.deliveryMode === 'inherit'
+      ? systemSettings.resultMode
+      : test.deliveryMode;
+  const isLiveQuestionCheck = !existingAttempt && effectiveMode === 'instant_per_question';
+
+  const shuffleActive = !previewMode && !existingAttempt && Boolean(test.shuffleQuestions);
+  const displayMcqOrder = useMemo(
+    () =>
+      buildStudentMcqDisplayOrder(
+        test.id,
+        studentProfile.uid,
+        test.questions,
+        shuffleActive,
+      ),
+    [test.id, studentProfile.uid, test.questions, shuffleActive],
+  );
+  const displayShortOrder = useMemo(
+    () =>
+      buildStudentSubjDisplayOrder(
+        test.id,
+        studentProfile.uid,
+        'short',
+        shortQuestions.length,
+        shuffleActive,
+      ),
+    [test.id, studentProfile.uid, shortQuestions.length, shuffleActive],
+  );
+  const displayLongOrder = useMemo(
+    () =>
+      buildStudentSubjDisplayOrder(
+        test.id,
+        studentProfile.uid,
+        'long',
+        longQuestions.length,
+        shuffleActive,
+      ),
+    [test.id, studentProfile.uid, longQuestions.length, shuffleActive],
+  );
+
+  const [currentPos, setCurrentPos] = useState(0);
+  const activeCanonicalIdx = hasMcqs ? (displayMcqOrder[currentPos] ?? currentPos) : 0;
   const [answers, setAnswers] = useState<number[]>(() =>
     existingAttempt
       ? existingAttempt.answers
       : new Array(test.questions.length).fill(-1),
   );
+  const [checkedQuestions, setCheckedQuestions] = useState<boolean[]>(() =>
+    new Array(test.questions.length).fill(false),
+  );
+  const [visitedQuestions, setVisitedQuestions] = useState<boolean[]>(() => {
+    const init = new Array(test.questions.length).fill(false);
+    if (test.questions.length > 0) {
+      const firstCanonical = displayMcqOrder[0] ?? 0;
+      init[firstCanonical] = true;
+    }
+    return init;
+  });
   const [shortAnswers, setShortAnswers] = useState<string[]>(() =>
     existingAttempt?.shortAnswers
       ? existingAttempt.shortAnswers
@@ -152,17 +210,13 @@ export function TestRunner({
       setErrorMsg(null);
 
       if (previewMode) {
-        let score = 0;
-        test.questions.forEach((q, idx) => {
-          if (answersRef.current[idx] === q.correctIndex) score += 1;
+        const grading = calculateMcqNetMarks({
+          answers: answersRef.current,
+          questions: test.questions,
+          marksPerQuestion: test.marksPerQuestion,
+          negativeMarking: test.negativeMarking,
+          negativeMarksPerWrong: test.negativeMarksPerWrong,
         });
-        const percentage =
-          test.questions.length > 0
-            ? Math.round((score / test.questions.length) * 1000) / 10
-            : 100;
-        const marksPerQuestion = test.marksPerQuestion ?? 1;
-        const obtainedMarks = Math.round(score * marksPerQuestion * 100) / 100;
-        const totalMarks = Math.round(test.questions.length * marksPerQuestion * 100) / 100;
         setSubmittedAttempt({
           id: 'preview',
           testId: test.id,
@@ -176,13 +230,15 @@ export function TestRunner({
           answers: answersRef.current,
           shortAnswers: shortAnswersRef.current,
           longAnswers: longAnswersRef.current,
-          score,
+          score: grading.score,
           totalQuestions: test.questions.length,
-          marksPerQuestion,
-          obtainedMarks,
-          totalMarks,
-          percentage,
-          deliveryModeUsed: 'instant',
+          marksPerQuestion: grading.marksPerQuestion,
+          negativeMarking: grading.negativeMarking,
+          negativeMarksPerWrong: grading.negativeMarksPerWrong,
+          obtainedMarks: grading.obtainedMarks,
+          totalMarks: grading.totalMarks,
+          percentage: grading.percentage,
+          deliveryModeUsed: effectiveMode === 'admin_review' ? 'instant' : effectiveMode,
           resultReleased: true,
           status: 'reviewed',
           releasedBy: 'preview',
@@ -434,11 +490,33 @@ export function TestRunner({
 
   function selectOption(optIdx: number) {
     if (submittedAttempt) return;
-    setAnswers((prev) => prev.map((v, i) => (i === currentIdx ? optIdx : v)));
+    if (isLiveQuestionCheck && checkedQuestions[activeCanonicalIdx]) return;
+    setAnswers((prev) => prev.map((v, i) => (i === activeCanonicalIdx ? optIdx : v)));
+  }
+
+  function lockAndCheckCurrentQuestion() {
+    if (!isLiveQuestionCheck) return;
+    if (answers[activeCanonicalIdx] === -1) return;
+    setCheckedQuestions((prev) => prev.map((v, i) => (i === activeCanonicalIdx ? true : v)));
   }
 
   function toggleFlag() {
-    setFlagged((prev) => prev.map((v, i) => (i === currentIdx ? !v : v)));
+    setFlagged((prev) => prev.map((v, i) => (i === activeCanonicalIdx ? !v : v)));
+  }
+
+  function navigateToDisplayPos(targetPos: number) {
+    if (targetPos < 0 || targetPos >= displayMcqOrder.length || targetPos === currentPos) return;
+    const targetCanonical = displayMcqOrder[targetPos];
+    if (answers[targetCanonical] !== -1) return;
+    setVisitedQuestions((prev) => prev.map((v, i) => (i === activeCanonicalIdx ? true : v)));
+    setCurrentPos(targetPos);
+  }
+
+  function openConfirmSubmitModal() {
+    if (hasMcqs) {
+      setVisitedQuestions((prev) => prev.map((v, i) => (i === activeCanonicalIdx ? true : v)));
+    }
+    setConfirmSubmit(true);
   }
 
   const mins = Math.floor(secondsLeft / 60);
@@ -538,6 +616,42 @@ export function TestRunner({
                   {test.title} · <span className="font-semibold text-slate-800">{test.grade} {test.subject}</span> · {test.durationMinutes} Minutes
                 </p>
               </div>
+
+              {isLiveQuestionCheck && (
+                <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 text-xs text-blue-950 space-y-1">
+                  <div className="font-bold text-blue-900">
+                    Option 3 Active: Live Question Check (Red / Green on Next)
+                  </div>
+                  <p className="leading-relaxed">
+                    When you select an option and press <strong>Next</strong>, your choice locks immediately: wrong choices appear in <strong className="text-red-700">Red</strong> and the right answer in <strong className="text-emerald-700">Green</strong>. Locked wrong answers cannot be changed and count as wrong in your final result.
+                  </p>
+                </div>
+              )}
+
+              {test.negativeMarking && (
+                <div className="bg-rose-50 border border-rose-300 rounded-xl p-3.5 text-xs text-rose-950 space-y-1">
+                  <div className="font-bold text-rose-900 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+                    Negative Marking Enabled in This Paper
+                  </div>
+                  <p className="leading-relaxed tabular-nums">
+                    Every correct MCQ gives <strong>+{test.marksPerQuestion ?? 1} mark</strong>, every wrong MCQ deducts{' '}
+                    <strong className="text-rose-800">−{test.negativeMarksPerWrong ?? 1} mark</strong>, and unanswered questions carry <strong>0</strong> deduction.
+                  </p>
+                </div>
+              )}
+
+              {test.shuffleQuestions && (
+                <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3.5 text-xs text-indigo-950 space-y-1">
+                  <div className="font-bold text-indigo-900 flex items-center gap-1.5">
+                    <Shuffle className="w-4 h-4 text-indigo-700 shrink-0" />
+                    In-Room Anti-Cheating Shuffle Active
+                  </div>
+                  <p className="leading-relaxed">
+                    Every student receives the exact same questions in a <strong>unique shuffled Q# sequence</strong>. Focus strictly on your own screen.
+                  </p>
+                </div>
+              )}
 
               <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 space-y-2.5 text-xs sm:text-sm text-emerald-950">
                 <div className="font-bold text-emerald-900 flex items-center gap-2">
@@ -834,6 +948,11 @@ export function TestRunner({
               {hasMcqs && (
                 <p className="text-xs text-slate-500 tabular-nums mt-0.5">
                   {submittedAttempt.score} of {submittedAttempt.totalQuestions} correct
+                  {submittedAttempt.negativeMarking && (
+                    <span className="block text-rose-700 font-semibold mt-0.5">
+                      Negative Penalty: −{Math.round(breakdown.wrong * (submittedAttempt.negativeMarksPerWrong ?? 1) * 100) / 100} ({breakdown.wrong} wrong × −{submittedAttempt.negativeMarksPerWrong ?? 1})
+                    </span>
+                  )}
                 </p>
               )}
             </div>
@@ -857,9 +976,7 @@ export function TestRunner({
             <div>
               <p className="text-xs text-slate-500">Result Mode</p>
               <p className="text-sm font-semibold text-slate-800 mt-2">
-                {submittedAttempt.deliveryModeUsed === 'instant'
-                  ? 'Option 1: Instant Mode'
-                  : 'Option 2: Admin Released'}
+                {getResultModeShortLabel(submittedAttempt.deliveryModeUsed)}
               </p>
             </div>
           </div>
@@ -952,7 +1069,9 @@ export function TestRunner({
                       </span>
                     </div>
 
-                    <p className="text-base font-medium text-slate-900 mb-4">{q.prompt}</p>
+                    <p className="text-base font-medium text-slate-900 mb-4">
+                      <MathText text={q.prompt} preserveLineBreaks />
+                    </p>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-4">
                       {q.options.map((opt, optIdx) => {
@@ -971,7 +1090,7 @@ export function TestRunner({
                             }`}
                           >
                             <span className="font-mono font-semibold">{letter}.</span>
-                            <span>{opt}</span>
+                            <MathText text={opt} />
                           </div>
                         );
                       })}
@@ -980,7 +1099,7 @@ export function TestRunner({
                     {q.explanation && (
                       <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
                         <span className="font-semibold text-slate-800">Explanation: </span>
-                        {q.explanation}
+                        <MathText text={q.explanation} preserveLineBreaks />
                       </p>
                     )}
                   </div>
@@ -1005,11 +1124,15 @@ export function TestRunner({
                       [{sq.marks} Marks]
                     </span>
                   </div>
-                  <p className="text-base font-medium text-slate-900">{sq.prompt}</p>
+                  <p className="text-base font-medium text-slate-900">
+                    <MathText text={sq.prompt} preserveLineBreaks />
+                  </p>
                   {sq.orPrompt?.trim() && (
                     <div className="pt-1 border-t border-teal-100">
                       <span className="text-[11px] font-bold uppercase tracking-widest text-teal-700">OR</span>
-                      <p className="text-base font-medium text-slate-900 mt-0.5">{sq.orPrompt.trim()}</p>
+                      <p className="text-base font-medium text-slate-900 mt-0.5">
+                        <MathText text={sq.orPrompt.trim()} preserveLineBreaks />
+                      </p>
                     </div>
                   )}
                   <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-sm text-slate-800">
@@ -1023,13 +1146,13 @@ export function TestRunner({
                       {sq.suggestedAnswer && (
                         <div>
                           <span className="font-semibold block mb-0.5">Model Answer / Key Points:</span>
-                          {sq.suggestedAnswer}
+                          <MathText text={sq.suggestedAnswer} preserveLineBreaks />
                         </div>
                       )}
                       {sq.orSuggestedAnswer?.trim() && (
                         <div className="pt-1 border-t border-teal-200/70">
                           <span className="font-semibold block mb-0.5">OR Alternative Model Answer:</span>
-                          {sq.orSuggestedAnswer.trim()}
+                          <MathText text={sq.orSuggestedAnswer.trim()} preserveLineBreaks />
                         </div>
                       )}
                     </div>
@@ -1055,11 +1178,15 @@ export function TestRunner({
                       [{lq.marks} Marks]
                     </span>
                   </div>
-                  <p className="text-base font-medium text-slate-900">{lq.prompt}</p>
+                  <p className="text-base font-medium text-slate-900">
+                    <MathText text={lq.prompt} preserveLineBreaks />
+                  </p>
                   {lq.orPrompt?.trim() && (
                     <div className="pt-1 border-t border-indigo-100">
                       <span className="text-[11px] font-bold uppercase tracking-widest text-indigo-700">OR</span>
-                      <p className="text-base font-medium text-slate-900 mt-0.5">{lq.orPrompt.trim()}</p>
+                      <p className="text-base font-medium text-slate-900 mt-0.5">
+                        <MathText text={lq.orPrompt.trim()} preserveLineBreaks />
+                      </p>
                     </div>
                   )}
                   <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-sm text-slate-800 whitespace-pre-line">
@@ -1073,13 +1200,13 @@ export function TestRunner({
                       {lq.suggestedAnswer && (
                         <div>
                           <span className="font-semibold block mb-0.5">Solution Outline / Marking Points:</span>
-                          {lq.suggestedAnswer}
+                          <MathText text={lq.suggestedAnswer} />
                         </div>
                       )}
                       {lq.orSuggestedAnswer?.trim() && (
                         <div className="pt-1 border-t border-indigo-200/70">
                           <span className="font-semibold block mb-0.5">OR Alternative Solution Outline:</span>
-                          {lq.orSuggestedAnswer.trim()}
+                          <MathText text={lq.orSuggestedAnswer.trim()} />
                         </div>
                       )}
                     </div>
@@ -1093,7 +1220,27 @@ export function TestRunner({
     );
   }
 
-  const activeQ = hasMcqs ? test.questions[currentIdx] : null;
+  const activeQ = hasMcqs ? test.questions[activeCanonicalIdx] : null;
+  const prevUnansweredPos = (() => {
+    for (let p = currentPos - 1; p >= 0; p--) {
+      const canon = displayMcqOrder[p];
+      if (answers[canon] === -1) return p;
+    }
+    return -1;
+  })();
+  const nextUnansweredPos = (() => {
+    for (let p = currentPos + 1; p < displayMcqOrder.length; p++) {
+      const canon = displayMcqOrder[p];
+      if (answers[canon] === -1) return p;
+    }
+    return -1;
+  })();
+  const skippedDisplayItems = displayMcqOrder
+    .map((canonIdx, pos) => ({ canonIdx, pos }))
+    .filter(({ canonIdx, pos }) => pos !== currentPos && answers[canonIdx] === -1 && Boolean(visitedQuestions[canonIdx]));
+  const unansweredDisplayItems = displayMcqOrder
+    .map((canonIdx, pos) => ({ canonIdx, pos }))
+    .filter(({ canonIdx }) => answers[canonIdx] === -1);
 
   return (
     <div
@@ -1128,6 +1275,7 @@ export function TestRunner({
               {test.schoolName ? `${test.schoolName} · ` : ''}
               {test.board === 'punjab_ptb' ? 'Punjab Board' : 'Federal NBF'} · {test.grade} · {test.subject}
               {test.paperDate ? ` · ${test.paperDate}` : ''} · {previewMode ? 'Faculty Preview' : 'Locked Live Assessment'}
+              {test.shuffleQuestions ? ' · In-Room Shuffled Q#' : ''}
             </p>
           </div>
         </div>
@@ -1166,7 +1314,7 @@ export function TestRunner({
 
           <button
             type="button"
-            onClick={() => setConfirmSubmit(true)}
+            onClick={openConfirmSubmitModal}
             className="px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
           >
             Submit Test
@@ -1184,95 +1332,268 @@ export function TestRunner({
 
       {/* Exam Workspace */}
       <main className="max-w-6xl w-full mx-auto px-6 py-8 flex-1 space-y-8">
-        {hasMcqs && activeQ && (
+        {hasMcqs && isLiveQuestionCheck && (
+          <div className="px-4 py-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-blue-900">
+              Live Answer Check Active (Red = Wrong · Green = Correct)
+            </span>
+            <span>
+              Select an option and click <strong>Next</strong> to check. Once checked, that question is locked and counted as-is in your final score.
+            </span>
+          </div>
+        )}
+        {hasMcqs && test.negativeMarking && (
+          <div className="px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-950 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+            <span className="font-bold text-rose-900 inline-flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+              Negative Marking Active
+            </span>
+            <span>
+              Correct: <strong className="text-emerald-800">+{test.marksPerQuestion ?? 1}</strong> ·{' '}
+              Wrong Answer: <strong className="text-rose-800">−{test.negativeMarksPerWrong ?? 1}</strong> ·{' '}
+              Skipped / Unanswered: <strong>0</strong>
+            </span>
+          </div>
+        )}
+        {hasMcqs && skippedDisplayItems.length > 0 && (
+          <div className="px-4 py-3 rounded-xl bg-red-50 border border-red-200 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="text-xs font-semibold text-red-900 flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-red-600 shrink-0" />
+              <span>
+                Skipped Questions ({skippedDisplayItems.length}) — Click a red number to answer:
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {skippedDisplayItems.map(({ pos }) => (
+                <button
+                  key={pos}
+                  type="button"
+                  onClick={() => navigateToDisplayPos(pos)}
+                  className="h-7 min-w-7 px-2 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-mono font-bold shadow-xs cursor-pointer tabular-nums"
+                >
+                  {pos + 1}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {hasMcqs && activeQ && (() => {
+          const isCurrentChecked = isLiveQuestionCheck && Boolean(checkedQuestions[activeCanonicalIdx]);
+          const currentChosen = answers[activeCanonicalIdx];
+          const hasSelectedCurrent = currentChosen !== -1;
+          const isCurrentCorrect = currentChosen === activeQ.correctIndex;
+          return (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Active MCQ Stage */}
             <section className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
               <div className="flex items-center justify-between gap-4 pb-4 mb-6 border-b border-slate-200">
                 <div className="text-xs font-semibold text-slate-600 tabular-nums">
-                  MCQ {currentIdx + 1} of {test.questions.length}
+                  MCQ {currentPos + 1} of {displayMcqOrder.length}
                   {activeQ.topicTag ? ` · ${activeQ.topicTag}` : ''}
+                  {isCurrentChecked && (
+                    <span
+                      className={`ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold ${
+                        isCurrentCorrect
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-red-100 text-red-800'
+                      }`}
+                    >
+                      {isCurrentCorrect ? 'Locked · Correct' : 'Locked · Wrong'}
+                    </span>
+                  )}
                 </div>
 
                 <button
                   type="button"
                   onClick={toggleFlag}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-lg border inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    flagged[currentIdx]
+                    flagged[activeCanonicalIdx]
                       ? 'bg-amber-50 border-amber-300 text-amber-800'
                       : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                   }`}
                 >
                   <Flag className="w-3.5 h-3.5" />
-                  {flagged[currentIdx] ? 'Flagged' : 'Flag for Review'}
+                  {flagged[activeCanonicalIdx] ? 'Flagged' : 'Flag for Review'}
                 </button>
               </div>
 
+              {(() => {
+                const scenText = (activeQ.scenarioText ?? '').trim();
+                if (!scenText) return null;
+                const scenKey = (activeQ.scenarioId ?? '').trim() || scenText;
+                let scenStart = currentPos;
+                while (scenStart > 0) {
+                  const prevCanon = displayMcqOrder[scenStart - 1];
+                  const prevQ = test.questions[prevCanon];
+                  const prevKey =
+                    (prevQ?.scenarioId ?? '').trim() || (prevQ?.scenarioText ?? '').trim();
+                  if (prevKey === scenKey) scenStart -= 1;
+                  else break;
+                }
+                let scenEnd = currentPos;
+                while (scenEnd + 1 < displayMcqOrder.length) {
+                  const nextCanon = displayMcqOrder[scenEnd + 1];
+                  const nextQ = test.questions[nextCanon];
+                  const nextKey =
+                    (nextQ?.scenarioId ?? '').trim() || (nextQ?.scenarioText ?? '').trim();
+                  if (nextKey === scenKey) scenEnd += 1;
+                  else break;
+                }
+                return (
+                  <div className="mb-5 p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-1.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-indigo-900">
+                      Scenario Context (MCQs {scenStart + 1}–{scenEnd + 1})
+                      {activeQ.scenarioTitle ? `: ${activeQ.scenarioTitle}` : ''}
+                    </div>
+                    <p className="text-sm text-slate-800 leading-relaxed">
+                      <MathText text={scenText} preserveLineBreaks />
+                    </p>
+                  </div>
+                );
+              })()}
+
               <h2 className="text-lg sm:text-xl font-medium text-slate-900 leading-relaxed mb-6">
-                {activeQ.prompt}
+                <MathText text={activeQ.prompt} preserveLineBreaks />
               </h2>
 
-              <div className="space-y-3 mb-8">
+              <div className="space-y-3 mb-6">
                 {activeQ.options.map((opt, optIdx) => {
                   const letter = String.fromCharCode(65 + optIdx);
-                  const selected = answers[currentIdx] === optIdx;
+                  const selected = currentChosen === optIdx;
+                  const isRightOpt = optIdx === activeQ.correctIndex;
+                  const isWrongUserOpt = isCurrentChecked && selected && !isRightOpt;
+                  const isGreenOpt = isCurrentChecked && isRightOpt;
+
                   return (
                     <button
                       key={optIdx}
                       type="button"
+                      disabled={isCurrentChecked}
                       onClick={() => selectOption(optIdx)}
-                      className={`w-full text-left px-4 py-3.5 rounded-xl border transition-colors flex items-start gap-3 cursor-pointer ${
-                        selected
-                          ? 'bg-blue-50 border-blue-600 text-slate-900'
-                          : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-800'
+                      className={`w-full text-left px-4 py-3.5 rounded-xl border transition-colors flex items-start justify-between gap-3 ${
+                        isCurrentChecked ? 'cursor-not-allowed' : 'cursor-pointer'
+                      } ${
+                        isGreenOpt
+                          ? 'bg-emerald-50 border-emerald-500 text-emerald-950 font-semibold'
+                          : isWrongUserOpt
+                            ? 'bg-red-50 border-red-500 text-red-950 font-semibold'
+                            : isCurrentChecked
+                              ? 'bg-slate-50 border-slate-200 text-slate-500'
+                              : selected
+                                ? 'bg-blue-50 border-blue-600 text-slate-900'
+                                : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-800'
                       }`}
                     >
-                      <span
-                        className={`w-7 h-7 rounded-md font-mono text-xs font-semibold flex items-center justify-center shrink-0 border ${
-                          selected
-                            ? 'bg-blue-700 border-blue-700 text-white'
-                            : 'bg-slate-50 border-slate-300 text-slate-600'
-                        }`}
-                      >
-                        {letter}
-                      </span>
-                      <span className="text-sm sm:text-base pt-0.5">{opt}</span>
+                      <div className="flex items-start gap-3">
+                        <span
+                          className={`w-7 h-7 rounded-md font-mono text-xs font-semibold flex items-center justify-center shrink-0 border ${
+                            isGreenOpt
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : isWrongUserOpt
+                                ? 'bg-red-600 border-red-600 text-white'
+                                : selected
+                                  ? 'bg-blue-700 border-blue-700 text-white'
+                                  : 'bg-slate-50 border-slate-300 text-slate-600'
+                          }`}
+                        >
+                          {isGreenOpt ? '✓' : isWrongUserOpt ? '✕' : letter}
+                        </span>
+                        <span className="text-sm sm:text-base pt-0.5"><MathText text={opt} /></span>
+                      </div>
+                      {isGreenOpt && (
+                        <span className="shrink-0 inline-flex items-center gap-1 text-xs font-bold text-emerald-700 pt-1">
+                          <CheckCircle2 className="w-4 h-4" />
+                          {selected ? 'Correct (Your Answer)' : 'Correct Answer'}
+                        </span>
+                      )}
+                      {isWrongUserOpt && (
+                        <span className="shrink-0 inline-flex items-center gap-1 text-xs font-bold text-red-700 pt-1">
+                          <XCircle className="w-4 h-4" />
+                          Wrong (Your Answer)
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
 
-              <div className="flex items-center justify-between pt-5 border-t border-slate-200">
+              {isCurrentChecked && (
+                <div
+                  className={`mb-6 p-3.5 rounded-xl border text-xs space-y-1 ${
+                    isCurrentCorrect
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                      : 'bg-red-50 border-red-300 text-red-950'
+                  }`}
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    {isCurrentCorrect ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span>
+                          Correct! (+{test.marksPerQuestion ?? 1} mark) — Press Next to continue.
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <XCircle className="w-4 h-4 text-red-700 shrink-0" />
+                        <span>
+                          Wrong Answer! Your choice ({String.fromCharCode(65 + currentChosen)}) is locked and counted as wrong in your result
+                          {test.negativeMarking ? ` (−${test.negativeMarksPerWrong ?? 1} mark)` : ''}. Correct option is{' '}
+                          <strong>{String.fromCharCode(65 + activeQ.correctIndex)}</strong>. Press Next to continue.
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {activeQ.explanation && (
+                    <p className="text-[11.5px] opacity-90 pt-0.5">
+                      <strong>Explanation:</strong> <MathText text={activeQ.explanation} preserveLineBreaks />
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-3 pt-5 border-t border-slate-200">
                 <button
                   type="button"
-                  disabled={currentIdx === 0}
-                  onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-                  className="px-4 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-40 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  disabled={prevUnansweredPos === -1}
+                  onClick={() => {
+                    if (prevUnansweredPos !== -1) navigateToDisplayPos(prevUnansweredPos);
+                  }}
+                  className="px-4 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
-                  Previous
+                  {prevUnansweredPos !== -1 && prevUnansweredPos < currentPos - 1 ? 'Previous Skipped' : 'Previous'}
                 </button>
 
-                {currentIdx < test.questions.length - 1 ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCurrentIdx((i) => Math.min(test.questions.length - 1, i + 1))
-                    }
-                    className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    Next
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmSubmit(true)}
-                    className="px-5 py-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
-                  >
-                    Finish & Submit
-                  </button>
-                )}
+                <div className="flex items-center gap-2.5">
+                  {isLiveQuestionCheck && hasSelectedCurrent && !isCurrentChecked ? (
+                    <button
+                      type="button"
+                      onClick={() => lockAndCheckCurrentQuestion()}
+                      className="px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {nextUnansweredPos !== -1 ? 'Next (Check Answer)' : 'Check Answer'}
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  ) : nextUnansweredPos !== -1 ? (
+                    <button
+                      type="button"
+                      onClick={() => navigateToDisplayPos(nextUnansweredPos)}
+                      className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {!hasSelectedCurrent ? 'Skip / Next' : 'Next'}
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={openConfirmSubmitModal}
+                      className="px-5 py-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+                    >
+                      Finish & Submit
+                    </button>
+                  )}
+                </div>
               </div>
             </section>
 
@@ -1283,44 +1604,81 @@ export function TestRunner({
                   MCQ Navigator
                 </h3>
                 <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                  {answeredCount} of {test.questions.length} answered
+                  {answeredCount} answered ·{' '}
+                  <span className={skippedDisplayItems.length > 0 ? 'text-red-600 font-semibold' : ''}>
+                    {skippedDisplayItems.length} skipped
+                  </span>{' '}
+                  · {Math.max(0, displayMcqOrder.length - answeredCount)} remaining
                 </p>
               </div>
 
               <div className="grid grid-cols-5 gap-2">
-                {test.questions.map((_, idx) => {
-                  const isCurrent = idx === currentIdx;
-                  const isAnswered = answers[idx] !== -1;
-                  const isFlagged = flagged[idx];
+                {displayMcqOrder.map((canonIdx, pos) => {
+                  const isCurrent = pos === currentPos;
+                  const isAnswered = answers[canonIdx] !== -1;
+                  const isSolvedAndLocked = !isCurrent && isAnswered;
+                  const isSkipped = !isCurrent && !isAnswered && Boolean(visitedQuestions[canonIdx]);
+                  const isFlagged = flagged[canonIdx];
                   return (
                     <button
-                      key={idx}
+                      key={pos}
                       type="button"
-                      onClick={() => setCurrentIdx(idx)}
-                      className={`h-10 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer tabular-nums ${
+                      disabled={isSolvedAndLocked}
+                      title={
                         isCurrent
-                          ? 'border-blue-700 bg-blue-700 text-white'
-                          : isFlagged
-                            ? 'border-amber-400 bg-amber-50 text-amber-800'
-                            : isAnswered
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                          ? 'Current question'
+                          : isSolvedAndLocked
+                            ? 'Already answered — locked'
+                            : isSkipped
+                              ? 'Skipped question — click to answer'
+                              : 'Not answered yet — click to open'
+                      }
+                      onClick={() => {
+                        if (!isSolvedAndLocked) navigateToDisplayPos(pos);
+                      }}
+                      className={`relative h-10 rounded-lg text-xs font-mono border transition-colors tabular-nums ${
+                        isCurrent
+                          ? 'border-blue-700 bg-blue-700 text-white font-bold ring-2 ring-blue-200 cursor-default'
+                          : isSolvedAndLocked
+                            ? 'border-slate-200 bg-slate-100 text-slate-400 opacity-45 font-medium cursor-not-allowed'
+                            : isSkipped
+                              ? 'border-red-700 bg-red-600 text-white font-bold shadow-xs hover:bg-red-700 ring-2 ring-red-200 cursor-pointer'
+                              : isFlagged
+                                ? 'border-amber-500 bg-amber-100 text-amber-950 font-bold hover:bg-amber-200 cursor-pointer'
+                                : 'border-slate-600 bg-white text-slate-900 font-bold hover:border-blue-600 hover:bg-blue-50 cursor-pointer'
                       }`}
                     >
-                      {idx + 1}
+                      {pos + 1}
+                      {isSkipped && isFlagged && (
+                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 border border-white" />
+                      )}
                     </button>
                   );
                 })}
               </div>
 
-              <div className="pt-4 border-t border-slate-200 text-xs text-slate-500 space-y-1.5">
-                <div>Blue: Current Question</div>
-                <div>Green: Answered</div>
-                <div>Amber: Flagged for Review</div>
+              <div className="pt-4 border-t border-slate-200 text-xs text-slate-600 space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="w-3 h-3 rounded bg-blue-700 inline-block shrink-0" />
+                  <span>Blue: Current Question</span>
+                </div>
+                <div className="flex items-center gap-2 text-red-700 font-semibold">
+                  <span className="w-3 h-3 rounded bg-red-600 inline-block shrink-0" />
+                  <span>Red: Skipped Question (Click to Answer)</span>
+                </div>
+                <div className="flex items-center gap-2 text-slate-900 font-semibold">
+                  <span className="w-3 h-3 rounded bg-white border-2 border-slate-600 inline-block shrink-0" />
+                  <span>Bold Dark: Not Yet Attempted (Clickable)</span>
+                </div>
+                <div className="flex items-center gap-2 text-slate-400">
+                  <span className="w-3 h-3 rounded bg-slate-100 border border-slate-200 opacity-60 inline-block shrink-0" />
+                  <span>Light / Faded: Answered (Locked)</span>
+                </div>
               </div>
             </aside>
           </div>
-        )}
+          );
+        })()}
 
         {/* Section B: Short Questions */}
         {shortQuestions.length > 0 && (
@@ -1340,13 +1698,16 @@ export function TestRunner({
             </div>
 
             <div className="space-y-5">
-              {shortQuestions.map((sq, idx) => (
-                <div key={idx} className="space-y-2">
+              {displayShortOrder.map((canonIdx, pos) => {
+                const sq = shortQuestions[canonIdx];
+                if (!sq) return null;
+                return (
+                <div key={canonIdx} className="space-y-2">
                   <div className="flex items-baseline justify-between gap-4">
                     <div className="flex-1 space-y-1">
                       <p className="text-sm sm:text-base font-medium text-slate-900">
-                        <span className="font-mono font-semibold mr-2">{idx + 1}.</span>
-                        {sq.prompt}
+                        <span className="font-mono font-semibold mr-2">{pos + 1}.</span>
+                        <MathText text={sq.prompt} preserveLineBreaks />
                       </p>
                       {sq.orPrompt?.trim() && (
                         <>
@@ -1354,7 +1715,7 @@ export function TestRunner({
                             — OR —
                           </div>
                           <p className="text-sm sm:text-base font-medium text-slate-900 pl-6">
-                            {sq.orPrompt.trim()}
+                            <MathText text={sq.orPrompt.trim()} preserveLineBreaks />
                           </p>
                         </>
                       )}
@@ -1365,10 +1726,10 @@ export function TestRunner({
                   </div>
                   <textarea
                     rows={3}
-                    value={shortAnswers[idx] ?? ''}
+                    value={shortAnswers[canonIdx] ?? ''}
                     onChange={(e) =>
                       setShortAnswers((prev) =>
-                        prev.map((val, i) => (i === idx ? e.target.value : val)),
+                        prev.map((val, i) => (i === canonIdx ? e.target.value : val)),
                       )
                     }
                     placeholder={
@@ -1379,7 +1740,8 @@ export function TestRunner({
                     className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white"
                   />
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -1402,13 +1764,16 @@ export function TestRunner({
             </div>
 
             <div className="space-y-6">
-              {longQuestions.map((lq, idx) => (
-                <div key={idx} className="space-y-2">
+              {displayLongOrder.map((canonIdx, pos) => {
+                const lq = longQuestions[canonIdx];
+                if (!lq) return null;
+                return (
+                <div key={canonIdx} className="space-y-2">
                   <div className="flex items-baseline justify-between gap-4">
                     <div className="flex-1 space-y-1">
                       <p className="text-sm sm:text-base font-medium text-slate-900">
-                        <span className="font-mono font-semibold mr-2">{idx + 1}.</span>
-                        {lq.prompt}
+                        <span className="font-mono font-semibold mr-2">{pos + 1}.</span>
+                        <MathText text={lq.prompt} preserveLineBreaks />
                       </p>
                       {lq.orPrompt?.trim() && (
                         <>
@@ -1416,7 +1781,7 @@ export function TestRunner({
                             — OR —
                           </div>
                           <p className="text-sm sm:text-base font-medium text-slate-900 pl-6">
-                            {lq.orPrompt.trim()}
+                            <MathText text={lq.orPrompt.trim()} preserveLineBreaks />
                           </p>
                         </>
                       )}
@@ -1427,10 +1792,10 @@ export function TestRunner({
                   </div>
                   <textarea
                     rows={6}
-                    value={longAnswers[idx] ?? ''}
+                    value={longAnswers[canonIdx] ?? ''}
                     onChange={(e) =>
                       setLongAnswers((prev) =>
-                        prev.map((val, i) => (i === idx ? e.target.value : val)),
+                        prev.map((val, i) => (i === canonIdx ? e.target.value : val)),
                       )
                     }
                     placeholder={
@@ -1441,7 +1806,8 @@ export function TestRunner({
                     className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:bg-white"
                   />
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -1450,7 +1816,7 @@ export function TestRunner({
           <div className="flex justify-end">
             <button
               type="button"
-              onClick={() => setConfirmSubmit(true)}
+              onClick={openConfirmSubmitModal}
               className="px-6 py-2.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
             >
               Finish & Submit Paper
@@ -1496,6 +1862,30 @@ export function TestRunner({
               )}
               Once submitted, responses cannot be edited and Screen Lock will unlock.
             </p>
+            {hasMcqs && unansweredDisplayItems.length > 0 && (
+              <div className="mt-4 p-3.5 rounded-xl bg-red-50 border border-red-200 space-y-2">
+                <p className="text-xs font-bold text-red-900">
+                  {unansweredDisplayItems.length} Skipped / Unanswered MCQ{unansweredDisplayItems.length > 1 ? 's' : ''} — Click any red number to answer it:
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {unansweredDisplayItems.map(({ pos }) => (
+                    <button
+                      key={pos}
+                      type="button"
+                      onClick={() => {
+                        setConfirmSubmit(false);
+                        if (pos !== currentPos) {
+                          navigateToDisplayPos(pos);
+                        }
+                      }}
+                      className="h-8 min-w-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-mono font-bold shadow-xs cursor-pointer tabular-nums"
+                    >
+                      {pos + 1}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="mt-6 flex items-center justify-end gap-3">
               <button
                 type="button"

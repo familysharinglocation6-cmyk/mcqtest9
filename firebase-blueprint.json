@@ -121,8 +121,8 @@
       "properties": {
         "resultMode": {
           "type": "string",
-          "enum": ["instant", "admin_review"],
-          "description": "Option 1: instant (immediate score & explanation) vs Option 2: admin_review (held until Admin releases results)."
+          "enum": ["instant", "admin_review", "instant_per_question"],
+          "description": "Option 1: instant (score after submit), Option 2: admin_review (held until Admin releases), Option 3: instant_per_question (immediate Green/Red answer check when pressing Next on each MCQ)."
         },
         "testAccessMode": {
           "type": "string",
@@ -237,6 +237,14 @@
           "type": "number",
           "description": "Marks awarded per correct MCQ (e.g. 0.5, 1, 2)."
         },
+        "negativeMarking": {
+          "type": "boolean",
+          "description": "Whether negative marking is enabled for wrong MCQ answers."
+        },
+        "negativeMarksPerWrong": {
+          "type": "number",
+          "description": "Marks deducted for each wrong MCQ answer when negativeMarking is true (default 1)."
+        },
         "questions": {
           "type": "array",
           "description": "Array of structured MCQ items (0 to 200)."
@@ -278,8 +286,12 @@
         },
         "deliveryMode": {
           "type": "string",
-          "enum": ["inherit", "instant", "admin_review"],
+          "enum": ["inherit", "instant", "admin_review", "instant_per_question"],
           "description": "Result mode override or inherit from Admin global setting."
+        },
+        "shuffleQuestions": {
+          "type": "boolean",
+          "description": "When true (In-Room Group Exam mode), each student sees the same questions in a unique per-student shuffled order."
         },
         "isActive": {
           "type": "boolean",
@@ -412,9 +424,17 @@
           "type": "number",
           "description": "Marks per MCQ applied during grading."
         },
+        "negativeMarking": {
+          "type": "boolean",
+          "description": "Whether negative marking was applied to wrong MCQ answers."
+        },
+        "negativeMarksPerWrong": {
+          "type": "number",
+          "description": "Penalty marks deducted per wrong MCQ answer."
+        },
         "obtainedMarks": {
           "type": "number",
-          "description": "Total marks obtained."
+          "description": "Total net marks obtained (may be negative when negative marking is enabled)."
         },
         "totalMarks": {
           "type": "number",
@@ -426,7 +446,7 @@
         },
         "deliveryModeUsed": {
           "type": "string",
-          "enum": ["instant", "admin_review"],
+          "enum": ["instant", "admin_review", "instant_per_question"],
           "description": "Effective result mode applied at submission."
         },
         "resultReleased": {
@@ -468,6 +488,93 @@
         }
       },
       "required": ["id", "testId", "testTitle", "testCreatorId", "grade", "subject", "studentId", "studentName", "studentIdentifier", "answers", "score", "totalQuestions", "percentage", "deliveryModeUsed", "resultReleased", "status", "releasedBy", "submittedAt", "updatedAt"]
+    },
+    "TeacherActivity": {
+      "title": "TeacherActivity",
+      "description": "Immutable audit log of teacher paper creation, PDF downloads, Word downloads, and paper publishing events.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Activity document ID."
+        },
+        "teacherId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the teacher performing the action."
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the teacher."
+        },
+        "teacherEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "Verified email address of the teacher."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["paper_generated", "pdf_downloaded", "word_downloaded", "paper_published", "paper_saved_draft"],
+          "description": "Type of teacher paper activity."
+        },
+        "paperTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Title of the generated, exported, or published paper."
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["9th", "10th", "1st A", "2nd Year"],
+          "description": "Class level of the paper."
+        },
+        "subject": {
+          "type": "string",
+          "enum": [
+            "Physics", "Chemistry", "Biology", "Math", "Computer Science",
+            "English", "Urdu", "Islamiat", "Pakistan Studies", "General Science",
+            "General Math", "Civics", "Economics", "Education", "Islamic Studies",
+            "History", "Geography", "Sociology", "Psychology", "Home Economics"
+          ],
+          "description": "Subject of the paper."
+        },
+        "board": {
+          "type": "string",
+          "enum": ["fbise_nbf", "punjab_ptb"],
+          "description": "Curriculum board selected for the paper."
+        },
+        "mcqCount": {
+          "type": "integer",
+          "description": "Number of MCQs in the paper."
+        },
+        "shortCount": {
+          "type": "integer",
+          "description": "Number of short questions in the paper."
+        },
+        "longCount": {
+          "type": "integer",
+          "description": "Number of long questions in the paper."
+        },
+        "testId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Associated MCQTest document ID if saved/published, otherwise empty string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the action occurred."
+        }
+      },
+      "required": ["id", "teacherId", "teacherName", "teacherEmail", "action", "paperTitle", "grade", "subject", "board", "mcqCount", "shortCount", "longCount", "testId", "createdAt"]
     }
   },
   "firestore": {
@@ -485,11 +592,15 @@
     },
     "/tests/{testId}": {
       "schema": { "$ref": "#/entities/MCQTest" },
-      "description": "Subject MCQ tests across 9th, 1st A, and 2nd Year."
+      "description": "Subject MCQ tests across 9th, 10th, 1st A, and 2nd Year."
     },
     "/attempts/{attemptId}": {
       "schema": { "$ref": "#/entities/TestAttempt" },
       "description": "Student MCQ test submissions and result release states."
+    },
+    "/teacherActivities/{activityId}": {
+      "schema": { "$ref": "#/entities/TeacherActivity" },
+      "description": "Immutable audit log of teacher paper generation, PDF/Word downloads, and publishing."
     }
   }
 }

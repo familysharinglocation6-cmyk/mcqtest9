@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { Check, Pencil, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Layers, Pencil, Plus, Printer, RefreshCw, Shuffle, Trash2, X } from 'lucide-react';
 import {
   CURRICULUM_BOARD_LABEL,
   DIFFICULTIES,
@@ -11,19 +11,34 @@ import {
   GradeLevel,
   MAX_TOPIC_LENGTH,
   MCQQuestion,
+  MCQTest,
   SUBJECT_GROUPS,
   SubjectName,
   SubjectiveQuestion,
   SystemSettings,
   TestDeliveryOverride,
+  getResultModeShortLabel,
   getSyllabusChapters,
 } from '../types';
-import { getActiveEditionClass, getEditionAllowedGrades } from '../config/appEdition';
-import { generateMCQsFromServer, publishMCQTest } from '../services/mcqService';
+import {
+  getActiveEditionBoard,
+  getActiveEditionClass,
+  getBoardEditionLabel,
+  getEditionAllowedGrades,
+  isBoardRestricted,
+} from '../config/appEdition';
+import { useAuth } from '../context/AuthContext';
+import {
+  generateMCQsFromServer,
+  publishMCQTest,
+  recordTeacherActivity,
+  updateMCQTestContent,
+} from '../services/mcqService';
 import {
   FBISE_PATTERN_MODES,
   FbisePatternMode,
   formatDurationHoursMin,
+  getFbiseMcqSplit,
   getOfficialPattern,
 } from '../data/fbisePatterns';
 import {
@@ -33,6 +48,17 @@ import {
   isFbiseExcludedChapter,
 } from '../data/fbiseExclusions';
 import { PrintablePaperModal } from './PrintablePaperModal';
+import { MathText, hasMathNotation } from './MathText';
+import { McqFourSetsModal } from './McqFourSetsModal';
+import { CambridgeMathSampleModal } from './CambridgeMathSampleModal';
+
+function isoToDateTimeLocal(iso: string | undefined): string {
+  if (!iso || !iso.trim()) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 interface TestGeneratorPanelProps {
   creatorUid: string;
@@ -42,6 +68,8 @@ interface TestGeneratorPanelProps {
   defaultGrade?: GradeLevel | 'All';
   lockedGrade?: GradeLevel;
   systemSettings: SystemSettings;
+  editingTest?: MCQTest | null;
+  onCancelEdit?: () => void;
   onPublished?: () => void;
 }
 
@@ -53,10 +81,17 @@ export function TestGeneratorPanel({
   defaultGrade,
   lockedGrade,
   systemSettings,
+  editingTest = null,
+  onCancelEdit,
   onPublished,
 }: TestGeneratorPanelProps) {
+  const { firebaseUser, userProfile } = useAuth();
+  const panelRootRef = useRef<HTMLDivElement | null>(null);
   const activeEdition = getActiveEditionClass();
   const editionGrades = getEditionAllowedGrades(activeEdition);
+  const activeBoardEdition = getActiveEditionBoard();
+  const isRestrictedBoard = isBoardRestricted(activeBoardEdition);
+  const initialBoard: ExamBoard = activeBoardEdition === 'punjab_ptb' ? 'punjab_ptb' : 'fbise_nbf';
   const effectiveLockedGrade: GradeLevel | undefined =
     lockedGrade ?? (editionGrades.length === 1 ? editionGrades[0] : undefined);
   const initialGrade: GradeLevel =
@@ -66,13 +101,13 @@ export function TestGeneratorPanel({
       : editionGrades[0]);
   const initialSubject: SubjectName =
     defaultSubject && defaultSubject !== 'All' ? defaultSubject : 'Physics';
-  const initialPattern = getOfficialPattern('fbise_nbf', initialGrade, initialSubject, 'reformed_50_50');
+  const initialPattern = getOfficialPattern(initialBoard, initialGrade, initialSubject, 'reformed_50_50');
 
-  const [board, setBoard] = useState<ExamBoard>('fbise_nbf');
+  const [board, setBoard] = useState<ExamBoard>(initialBoard);
   const [patternMode, setPatternMode] = useState<FbisePatternMode>('reformed_50_50');
   const [paperHeaderStyle, setPaperHeaderStyle] = useState<
     'fbise_official' | 'apsacs_official' | 'standard'
-  >('fbise_official');
+  >(initialBoard === 'punjab_ptb' ? 'standard' : 'fbise_official');
   const [schoolName, setSchoolName] = useState('');
   const [examLabel, setExamLabel] = useState('');
   const examLabelInputRef = useRef<HTMLInputElement | null>(null);
@@ -84,12 +119,16 @@ export function TestGeneratorPanel({
   const [difficulty, setDifficulty] = useState<DifficultyTier>('Standard');
   const [questionCount, setQuestionCount] = useState<number>(initialPattern.mcqCount);
   const [shortQuestionCount, setShortQuestionCount] = useState<number>(initialPattern.shortCount);
+  const [showCambridgeMathModal, setShowCambridgeMathModal] = useState(false);
   const [longQuestionCount, setLongQuestionCount] = useState<number>(initialPattern.longCount);
   const [includeShortOr, setIncludeShortOr] = useState(initialPattern.shortHasOr);
   const [includeLongOr, setIncludeLongOr] = useState(initialPattern.longHasOr);
   const [shortChoiceNote, setShortChoiceNote] = useState(initialPattern.shortChoiceNote);
   const [longChoiceNote, setLongChoiceNote] = useState(initialPattern.longChoiceNote);
   const [marksPerQuestion, setMarksPerQuestion] = useState<number>(initialPattern.mcqMarks);
+  const [negativeMarking, setNegativeMarking] = useState<boolean>(false);
+  const [negativeMarksPerWrong, setNegativeMarksPerWrong] = useState<number>(1);
+  const [shuffleQuestions, setShuffleQuestions] = useState<boolean>(false);
   const [marksPerShort, setMarksPerShort] = useState<number>(initialPattern.shortMarks);
   const [marksPerLong, setMarksPerLong] = useState<number>(initialPattern.longMarks);
   const [longMarksList, setLongMarksList] = useState<number[] | undefined>(
@@ -112,12 +151,94 @@ export function TestGeneratorPanel({
   const [longQuestions, setLongQuestions] = useState<SubjectiveQuestion[]>([]);
   const [generating, setGenerating] = useState(false);
   const [generationProgress, setGenerationProgress] = useState<string | null>(null);
+  const [replacingTarget, setReplacingTarget] = useState<{
+    type: 'mcq' | 'short' | 'long';
+    index: number;
+  } | null>(null);
+  const [addingTarget, setAddingTarget] = useState<string | null>(null);
+  const [lastRemovedItem, setLastRemovedItem] = useState<{
+    kind: 'mcq' | 'short' | 'long';
+    index: number;
+    label: string;
+    item: MCQQuestion | SubjectiveQuestion;
+  } | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [showPrintModal, setShowPrintModal] = useState(false);
+  const [showFourSetsModal, setShowFourSetsModal] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const loadedEditIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!editingTest) {
+      if (loadedEditIdRef.current !== null) {
+        loadedEditIdRef.current = null;
+      }
+      return;
+    }
+    if (loadedEditIdRef.current === editingTest.id) return;
+    loadedEditIdRef.current = editingTest.id;
+
+    const testBoard: ExamBoard = editingTest.board === 'punjab_ptb' ? 'punjab_ptb' : 'fbise_nbf';
+    setBoard(testBoard);
+    setGrade(editingTest.grade);
+    setSubject(editingTest.subject);
+    setDifficulty(editingTest.difficulty);
+    setTopic(editingTest.topic || '');
+    setSelectedChapters([]);
+    setTitle(editingTest.title || '');
+    setSchoolName(editingTest.schoolName || '');
+    setExamLabel(editingTest.examLabel || '');
+    setPaperDate(editingTest.paperDate || '');
+    setDurationMinutes(editingTest.durationMinutes || 15);
+    setMarksPerQuestion(editingTest.marksPerQuestion ?? 1);
+    setNegativeMarking(Boolean(editingTest.negativeMarking));
+    setNegativeMarksPerWrong(
+      editingTest.negativeMarking ? (editingTest.negativeMarksPerWrong ?? 1) : 1,
+    );
+    setQuestions((editingTest.questions ?? []).map((q) => ({ ...q, options: [...q.options] as [string, string, string, string] })));
+    setShortQuestions((editingTest.shortQuestions ?? []).map((q) => ({ ...q })));
+    setLongQuestions((editingTest.longQuestions ?? []).map((q) => ({ ...q })));
+    setQuestionCount((editingTest.questions ?? []).length);
+    setShortQuestionCount((editingTest.shortQuestions ?? []).length);
+    setLongQuestionCount((editingTest.longQuestions ?? []).length);
+    setShortChoiceNote(editingTest.shortChoiceNote || '');
+    setLongChoiceNote(editingTest.longChoiceNote || '');
+    setSectionATimeMinutes(editingTest.sectionATimeMinutes ?? initialPattern.sectionATimeMinutes);
+    setPatternLabel(editingTest.patternLabel || '');
+    setDeliveryMode(editingTest.deliveryMode || 'inherit');
+    setShuffleQuestions(Boolean(editingTest.shuffleQuestions));
+    setPublishToStudents(Boolean(editingTest.isActive));
+    setAllowedGrades(
+      editingTest.allowedGrades && editingTest.allowedGrades.length > 0
+        ? [...editingTest.allowedGrades]
+        : [editingTest.grade],
+    );
+    setScheduledReleaseAt(isoToDateTimeLocal(editingTest.scheduledReleaseAt));
+    setScheduledEndAt(isoToDateTimeLocal(editingTest.scheduledEndAt));
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    requestAnimationFrame(() => {
+      panelRootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }, [editingTest, initialPattern.sectionATimeMinutes]);
 
   const activeOfficialPattern = getOfficialPattern(board, grade, subject, patternMode);
+  const activeMcqSplit = getFbiseMcqSplit(
+    board,
+    grade,
+    subject,
+    patternMode,
+    activeOfficialPattern.mcqCount,
+  );
+  const plannedMcqSplit = getFbiseMcqSplit(
+    board,
+    grade,
+    subject,
+    patternMode,
+    questionCount,
+  );
 
   function applyPatternToForm(
     targetBoard: ExamBoard,
@@ -197,6 +318,13 @@ export function TestGeneratorPanel({
           syllabusChapters: visibleChapters,
           difficulty,
           questionCount,
+          ...(plannedMcqSplit.scenarioCount > 0
+            ? {
+                generalMcqCount: plannedMcqSplit.generalCount,
+                scenarioMcqCount: plannedMcqSplit.scenarioCount,
+                mcqsPerScenario: plannedMcqSplit.mcqsPerScenario,
+              }
+            : {}),
           shortQuestionCount,
           longQuestionCount,
           includeShortOr,
@@ -214,17 +342,41 @@ export function TestGeneratorPanel({
           }
         },
       );
+      const nextLongQuestions = activeLongMarksList
+        ? res.longQuestions.map((lq, i) => ({
+            ...lq,
+            marks: activeLongMarksList[i] ?? lq.marks,
+          }))
+        : res.longQuestions;
       setTitle(res.title);
       setQuestions(res.questions);
       setShortQuestions(res.shortQuestions);
-      setLongQuestions(
-        activeLongMarksList
-          ? res.longQuestions.map((lq, i) => ({
-              ...lq,
-              marks: activeLongMarksList[i] ?? lq.marks,
-            }))
-          : res.longQuestions,
-      );
+      setLongQuestions(nextLongQuestions);
+
+      if (creatorRole === 'teacher' || creatorRole === 'admin') {
+        const actorUid = firebaseUser?.uid || creatorUid;
+        const actorEmail = firebaseUser?.email || userProfile?.email || '';
+        const actorName =
+          creatorName.trim() ||
+          userProfile?.fullName?.trim() ||
+          (creatorRole === 'admin' ? 'Administrator' : 'Teacher');
+        if (actorUid && actorEmail) {
+          void recordTeacherActivity({
+            teacherId: actorUid,
+            teacherName: actorName,
+            teacherEmail: actorEmail,
+            action: 'paper_generated',
+            paperTitle: res.title || `${grade} ${subject} Paper`,
+            grade,
+            subject,
+            board,
+            mcqCount: res.questions.length,
+            shortCount: res.shortQuestions.length,
+            longCount: nextLongQuestions.length,
+            testId: editingTest?.id ?? '',
+          }).catch(() => {});
+        }
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to generate paper.');
     } finally {
@@ -233,10 +385,129 @@ export function TestGeneratorPanel({
     }
   }
 
+  async function handleRegenerateSingleItem(type: 'mcq' | 'short' | 'long', index: number) {
+    if (replacingTarget || generating) return;
+    setErrorMsg(null);
+    setReplacingTarget({ type, index });
+
+    const fbiseExclusionClause =
+      board === 'fbise_nbf'
+        ? buildFbiseExclusionPromptBlock(board, grade, subject, selectedChapters)
+        : undefined;
+
+    const avoidPrompts =
+      type === 'mcq'
+        ? questions.slice(-45).map((q) => q.prompt.slice(0, 120)).filter(Boolean)
+        : type === 'short'
+          ? shortQuestions
+              .slice(-30)
+              .flatMap((q) => [q.prompt.slice(0, 110), ...(q.orPrompt ? [q.orPrompt.slice(0, 110)] : [])])
+              .filter(Boolean)
+          : longQuestions
+              .slice(-20)
+              .flatMap((q) => [q.prompt.slice(0, 110), ...(q.orPrompt ? [q.orPrompt.slice(0, 110)] : [])])
+              .filter(Boolean);
+
+    try {
+      const targetMcq = type === 'mcq' ? questions[index] : undefined;
+      const targetShort = type === 'short' ? shortQuestions[index] : undefined;
+      const targetLong = type === 'long' ? longQuestions[index] : undefined;
+      const targetScenarioText = (targetMcq?.scenarioText ?? '').trim();
+      const targetScenarioTitle = (targetMcq?.scenarioTitle ?? '').trim();
+      const res = await generateMCQsFromServer({
+        board,
+        grade,
+        subject,
+        topic: topic.trim(),
+        selectedChapters: selectedChapters.length > 0 ? selectedChapters : undefined,
+        syllabusChapters: visibleChapters,
+        difficulty,
+        questionCount: type === 'mcq' ? 1 : 0,
+        shortQuestionCount: type === 'short' ? 1 : 0,
+        longQuestionCount: type === 'long' ? 1 : 0,
+        ...(type === 'mcq' && targetScenarioText
+          ? {
+              mcqGenerationMode: 'scenario_set' as const,
+              scenarioPassage: targetScenarioText,
+              ...(targetScenarioTitle ? { scenarioTitle: targetScenarioTitle } : {}),
+            }
+          : type === 'mcq'
+            ? { mcqGenerationMode: 'general_only' as const }
+            : {}),
+        includeShortOr: targetShort?.orPrompt !== undefined,
+        includeLongOr: targetLong?.orPrompt !== undefined,
+        shortMarks: targetShort?.marks ?? marksPerShort,
+        longMarks: targetLong?.marks ?? marksPerLong,
+        ...(fbiseExclusionClause ? { fbiseExclusionClause } : {}),
+        ...(avoidPrompts.length > 0 ? { avoidPrompts } : {}),
+      });
+
+      if (type === 'mcq') {
+        const replacement = res.questions[0];
+        if (!replacement) {
+          throw new Error('Could not generate a replacement MCQ. Please try again.');
+        }
+        const mergedReplacement: MCQQuestion = targetScenarioText
+          ? {
+              ...replacement,
+              scenarioId: targetMcq?.scenarioId || 'scen-1',
+              ...(targetScenarioTitle ? { scenarioTitle: targetScenarioTitle } : {}),
+              scenarioText: targetScenarioText,
+            }
+          : replacement;
+        setQuestions((prev) => prev.map((item, i) => (i === index ? mergedReplacement : item)));
+      } else if (type === 'short') {
+        const replacement = res.shortQuestions[0];
+        if (!replacement) {
+          throw new Error('Could not generate a replacement Short Question. Please try again.');
+        }
+        setShortQuestions((prev) =>
+          prev.map((item, i) =>
+            i === index ? { ...replacement, marks: item.marks || replacement.marks } : item,
+          ),
+        );
+      } else {
+        const replacement = res.longQuestions[0];
+        if (!replacement) {
+          throw new Error('Could not generate a replacement Long Question. Please try again.');
+        }
+        setLongQuestions((prev) =>
+          prev.map((item, i) =>
+            i === index ? { ...replacement, marks: item.marks || replacement.marks } : item,
+          ),
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to replace this question. Please try again.',
+      );
+    } finally {
+      setReplacingTarget(null);
+    }
+  }
+
   function handleUpdateQuestion(idx: number, patch: Partial<MCQQuestion>) {
     setQuestions((prev) =>
       prev.map((q, i) => (i === idx ? { ...q, ...patch } : q)),
     );
+  }
+
+  function handleUpdateScenarioGroup(
+    startIdx: number,
+    patch: { scenarioTitle?: string; scenarioText?: string },
+  ) {
+    setQuestions((prev) => {
+      const target = prev[startIdx];
+      if (!target) return prev;
+      const targetKey = (target.scenarioId ?? '').trim() || (target.scenarioText ?? '').trim();
+      if (!targetKey) return prev;
+      return prev.map((q, i) => {
+        if (i < startIdx) return q;
+        const qKey = (q.scenarioId ?? '').trim() || (q.scenarioText ?? '').trim();
+        if (qKey !== targetKey) return q;
+        return { ...q, ...patch };
+      });
+    });
   }
 
   function handleUpdateOption(qIdx: number, optIdx: number, value: string) {
@@ -250,38 +521,72 @@ export function TestGeneratorPanel({
     );
   }
 
-  function handleAddManualQuestion() {
+  function handleAddManualQuestion(
+    insertAfterIdx?: number,
+    scenarioMeta?: { scenarioId?: string; scenarioTitle?: string; scenarioText?: string },
+  ) {
     if (questions.length >= 200) return;
-    setQuestions((prev) => [
-      ...prev,
-      {
+    setQuestions((prev) => {
+      const refMcq =
+        typeof insertAfterIdx === 'number' && insertAfterIdx >= 0 && insertAfterIdx < prev.length
+          ? prev[insertAfterIdx]
+          : undefined;
+      const effectiveScenarioText = (scenarioMeta?.scenarioText ?? refMcq?.scenarioText ?? '').trim();
+      const effectiveScenarioTitle = (scenarioMeta?.scenarioTitle ?? refMcq?.scenarioTitle ?? '').trim();
+      const effectiveScenarioId = (scenarioMeta?.scenarioId ?? refMcq?.scenarioId ?? '').trim();
+      const newMcq: MCQQuestion = {
         prompt: '',
         options: ['', '', '', ''],
         correctIndex: 0,
         explanation: '',
-        topicTag: topic.trim() || subject,
-      },
-    ]);
+        topicTag: refMcq?.topicTag || topic.trim() || subject,
+        ...(effectiveScenarioText
+          ? {
+              scenarioId: effectiveScenarioId || 'scen-1',
+              ...(effectiveScenarioTitle ? { scenarioTitle: effectiveScenarioTitle } : {}),
+              scenarioText: effectiveScenarioText,
+            }
+          : {}),
+      };
+      if (typeof insertAfterIdx === 'number' && insertAfterIdx >= 0 && insertAfterIdx < prev.length) {
+        return [...prev.slice(0, insertAfterIdx + 1), newMcq, ...prev.slice(insertAfterIdx + 1)];
+      }
+      return [...prev, newMcq];
+    });
     if (!title.trim()) {
       setTitle(`${grade} ${subject} Paper`);
     }
   }
 
   function handleRemoveQuestion(idx: number) {
-    setQuestions((prev) => prev.filter((_, i) => i !== idx));
+    setQuestions((prev) => {
+      const target = prev[idx];
+      if (target) {
+        setLastRemovedItem({
+          kind: 'mcq',
+          index: idx,
+          label: `MCQ ${idx + 1}`,
+          item: target,
+        });
+      }
+      return prev.filter((_, i) => i !== idx);
+    });
   }
 
-  function handleAddManualShortQuestion() {
+  function handleAddManualShortQuestion(insertAfterIdx?: number) {
     if (shortQuestions.length >= 50) return;
-    setShortQuestions((prev) => [
-      ...prev,
-      {
-        prompt: '',
-        suggestedAnswer: '',
-        marks: marksPerShort,
-        topicTag: topic.trim() || subject,
-      },
-    ]);
+    const newShort: SubjectiveQuestion = {
+      prompt: '',
+      suggestedAnswer: '',
+      marks: marksPerShort,
+      topicTag: topic.trim() || subject,
+    };
+    setShortQuestions((prev) => {
+      if (typeof insertAfterIdx === 'number' && insertAfterIdx >= 0 && insertAfterIdx < prev.length) {
+        return [...prev.slice(0, insertAfterIdx + 1), newShort, ...prev.slice(insertAfterIdx + 1)];
+      }
+      return [...prev, newShort];
+    });
     if (!title.trim()) {
       setTitle(`${grade} ${subject} Paper`);
     }
@@ -294,20 +599,34 @@ export function TestGeneratorPanel({
   }
 
   function handleRemoveShortQuestion(idx: number) {
-    setShortQuestions((prev) => prev.filter((_, i) => i !== idx));
+    setShortQuestions((prev) => {
+      const target = prev[idx];
+      if (target) {
+        setLastRemovedItem({
+          kind: 'short',
+          index: idx,
+          label: `Short Part ${idx + 1}`,
+          item: target,
+        });
+      }
+      return prev.filter((_, i) => i !== idx);
+    });
   }
 
-  function handleAddManualLongQuestion() {
+  function handleAddManualLongQuestion(insertAfterIdx?: number) {
     if (longQuestions.length >= 25) return;
-    setLongQuestions((prev) => [
-      ...prev,
-      {
-        prompt: '',
-        suggestedAnswer: '',
-        marks: marksPerLong,
-        topicTag: topic.trim() || subject,
-      },
-    ]);
+    const newLong: SubjectiveQuestion = {
+      prompt: '',
+      suggestedAnswer: '',
+      marks: marksPerLong,
+      topicTag: topic.trim() || subject,
+    };
+    setLongQuestions((prev) => {
+      if (typeof insertAfterIdx === 'number' && insertAfterIdx >= 0 && insertAfterIdx < prev.length) {
+        return [...prev.slice(0, insertAfterIdx + 1), newLong, ...prev.slice(insertAfterIdx + 1)];
+      }
+      return [...prev, newLong];
+    });
     if (!title.trim()) {
       setTitle(`${grade} ${subject} Paper`);
     }
@@ -320,7 +639,144 @@ export function TestGeneratorPanel({
   }
 
   function handleRemoveLongQuestion(idx: number) {
-    setLongQuestions((prev) => prev.filter((_, i) => i !== idx));
+    setLongQuestions((prev) => {
+      const target = prev[idx];
+      if (target) {
+        setLastRemovedItem({
+          kind: 'long',
+          index: idx,
+          label: `Long Part ${idx + 1}`,
+          item: target,
+        });
+      }
+      return prev.filter((_, i) => i !== idx);
+    });
+  }
+
+  function handleUndoRemove() {
+    if (!lastRemovedItem) return;
+    const { kind, index, item } = lastRemovedItem;
+    if (kind === 'mcq') {
+      setQuestions((prev) => {
+        const pos = Math.min(Math.max(index, 0), prev.length);
+        return [...prev.slice(0, pos), item as MCQQuestion, ...prev.slice(pos)];
+      });
+    } else if (kind === 'short') {
+      setShortQuestions((prev) => {
+        const pos = Math.min(Math.max(index, 0), prev.length);
+        return [...prev.slice(0, pos), item as SubjectiveQuestion, ...prev.slice(pos)];
+      });
+    } else {
+      setLongQuestions((prev) => {
+        const pos = Math.min(Math.max(index, 0), prev.length);
+        return [...prev.slice(0, pos), item as SubjectiveQuestion, ...prev.slice(pos)];
+      });
+    }
+    setLastRemovedItem(null);
+  }
+
+  async function handleAddAiQuestion(
+    mode: 'general_mcq' | 'scenario_mcq' | 'short' | 'long',
+    options?: {
+      insertAfterIdx?: number;
+      targetKey?: string;
+      scenarioId?: string;
+      scenarioTitle?: string;
+      scenarioText?: string;
+    },
+  ) {
+    if (addingTarget || replacingTarget || generating) return;
+    const spinnerKey = options?.targetKey || mode;
+    setErrorMsg(null);
+    setAddingTarget(spinnerKey);
+
+    const fbiseExclusionClause =
+      board === 'fbise_nbf'
+        ? buildFbiseExclusionPromptBlock(board, grade, subject, selectedChapters)
+        : undefined;
+
+    const avoidPrompts =
+      mode === 'general_mcq' || mode === 'scenario_mcq'
+        ? questions.slice(-35).map((q) => q.prompt.slice(0, 80)).filter(Boolean)
+        : mode === 'short'
+          ? shortQuestions
+              .slice(-25)
+              .flatMap((q) => [q.prompt.slice(0, 80), ...(q.orPrompt ? [q.orPrompt.slice(0, 80)] : [])])
+              .filter(Boolean)
+          : longQuestions
+              .slice(-20)
+              .flatMap((q) => [q.prompt.slice(0, 80), ...(q.orPrompt ? [q.orPrompt.slice(0, 80)] : [])])
+              .filter(Boolean);
+
+    try {
+      const scenText = (options?.scenarioText ?? '').trim();
+      const scenTitle = (options?.scenarioTitle ?? '').trim();
+      const res = await generateMCQsFromServer({
+        board,
+        grade,
+        subject,
+        topic: topic.trim(),
+        selectedChapters: selectedChapters.length > 0 ? selectedChapters : undefined,
+        syllabusChapters: visibleChapters,
+        difficulty,
+        questionCount: mode === 'general_mcq' || mode === 'scenario_mcq' ? 1 : 0,
+        shortQuestionCount: mode === 'short' ? 1 : 0,
+        longQuestionCount: mode === 'long' ? 1 : 0,
+        ...(mode === 'scenario_mcq' && scenText
+          ? {
+              mcqGenerationMode: 'scenario_set' as const,
+              scenarioPassage: scenText,
+              ...(scenTitle ? { scenarioTitle: scenTitle } : {}),
+            }
+          : mode === 'general_mcq'
+            ? { mcqGenerationMode: 'general_only' as const }
+            : {}),
+        includeShortOr: mode === 'short' ? includeShortOr : false,
+        includeLongOr: mode === 'long' ? includeLongOr : false,
+        shortMarks: marksPerShort,
+        longMarks: marksPerLong,
+        ...(fbiseExclusionClause ? { fbiseExclusionClause } : {}),
+        ...(avoidPrompts.length > 0 ? { avoidPrompts } : {}),
+      });
+
+      if (mode === 'general_mcq' || mode === 'scenario_mcq') {
+        const added = res.questions[0];
+        if (!added) throw new Error('Could not generate a new MCQ. Please try again.');
+        const mergedAdded: MCQQuestion =
+          mode === 'scenario_mcq' && scenText
+            ? {
+                ...added,
+                scenarioId: options?.scenarioId || 'scen-1',
+                ...(scenTitle ? { scenarioTitle: scenTitle } : {}),
+                scenarioText: scenText,
+              }
+            : added;
+        setQuestions((prev) => {
+          const idx = options?.insertAfterIdx;
+          if (typeof idx === 'number' && idx >= 0 && idx < prev.length) {
+            return [...prev.slice(0, idx + 1), mergedAdded, ...prev.slice(idx + 1)];
+          }
+          return [...prev, mergedAdded];
+        });
+      } else if (mode === 'short') {
+        const added = res.shortQuestions[0];
+        if (!added) throw new Error('Could not generate a new Short Question. Please try again.');
+        setShortQuestions((prev) => [...prev, { ...added, marks: added.marks || marksPerShort }]);
+      } else {
+        const added = res.longQuestions[0];
+        if (!added) throw new Error('Could not generate a new Long Question. Please try again.');
+        setLongQuestions((prev) => [...prev, { ...added, marks: added.marks || marksPerLong }]);
+      }
+      if (!title.trim() && res.title) {
+        setTitle(res.title);
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to generate a new question. Please try again.',
+      );
+    } finally {
+      setAddingTarget(null);
+    }
   }
 
   async function handlePublish(e: React.FormEvent) {
@@ -391,7 +847,59 @@ export function TestGeneratorPanel({
         (paperHeaderStyle === 'apsacs_official'
           ? 'Army Public Schools & Colleges System'
           : '');
-      await publishMCQTest({
+
+      if (editingTest) {
+        await updateMCQTestContent(editingTest.id, {
+          title: title.trim() || `${grade} ${subject} Assessment`,
+          board,
+          schoolName: effectiveSchoolName,
+          examLabel: examLabel.trim(),
+          paperDate: paperDate.trim(),
+          grade,
+          subject,
+          topic: topic.trim(),
+          difficulty,
+          durationMinutes,
+          marksPerQuestion,
+          negativeMarking,
+          negativeMarksPerWrong: negativeMarking ? negativeMarksPerWrong : 0,
+          questions,
+          shortQuestions,
+          longQuestions,
+          shortChoiceNote: shortChoiceNote.trim(),
+          longChoiceNote: longChoiceNote.trim(),
+          sectionATimeMinutes,
+          patternLabel,
+          shuffleQuestions,
+          previousShuffleQuestions: Boolean(editingTest.shuffleQuestions),
+          isActive: publishToStudents,
+          scheduledReleaseAt: scheduledIso,
+          scheduledEndAt: scheduledEndIso,
+          allowedGrades: effectiveAllowedGrades,
+        });
+
+        const summaryParts: string[] = [];
+        if (questions.length > 0) summaryParts.push(`${questions.length} MCQs`);
+        if (shortQuestions.length > 0) summaryParts.push(`${shortQuestions.length} Short`);
+        if (longQuestions.length > 0) summaryParts.push(`${longQuestions.length} Long`);
+        setSuccessMsg(
+          `Saved changes to "${title.trim() || editingTest.title}" (${summaryParts.join(' + ')}).`,
+        );
+        loadedEditIdRef.current = null;
+        setQuestions([]);
+        setShortQuestions([]);
+        setLongQuestions([]);
+        setTitle('');
+        setSelectedChapters([]);
+        setTopic('');
+        setScheduledReleaseAt('');
+        setScheduledEndAt('');
+        setShuffleQuestions(false);
+        onPublished?.();
+        return;
+      }
+
+      const createdTest = await publishMCQTest({
         title: title.trim() || `${grade} ${subject} Assessment`,
         board,
         schoolName: effectiveSchoolName,
@@ -403,6 +911,8 @@ export function TestGeneratorPanel({
         difficulty,
         durationMinutes,
         marksPerQuestion,
+        negativeMarking,
+        negativeMarksPerWrong: negativeMarking ? negativeMarksPerWrong : 0,
         questions,
         shortQuestions,
         longQuestions,
@@ -410,7 +920,8 @@ export function TestGeneratorPanel({
         longChoiceNote: longChoiceNote.trim(),
         sectionATimeMinutes,
         patternLabel,
-        deliveryMode: creatorRole === 'admin' ? deliveryMode : 'inherit',
+        deliveryMode,
+        shuffleQuestions,
         isActive: publishToStudents,
         scheduledReleaseAt: scheduledIso,
         scheduledEndAt: scheduledEndIso,
@@ -419,6 +930,31 @@ export function TestGeneratorPanel({
         createdByName: creatorName,
         createdByRole: creatorRole,
       });
+
+      if (creatorRole === 'teacher' || creatorRole === 'admin') {
+        const actorUid = firebaseUser?.uid || creatorUid;
+        const actorEmail = firebaseUser?.email || userProfile?.email || '';
+        const actorName =
+          creatorName.trim() ||
+          userProfile?.fullName?.trim() ||
+          (creatorRole === 'admin' ? 'Administrator' : 'Teacher');
+        if (actorUid && actorEmail) {
+          void recordTeacherActivity({
+            teacherId: actorUid,
+            teacherName: actorName,
+            teacherEmail: actorEmail,
+            action: publishToStudents ? 'paper_published' : 'paper_saved_draft',
+            paperTitle: createdTest.title,
+            grade,
+            subject,
+            board,
+            mcqCount: questions.length,
+            shortCount: shortQuestions.length,
+            longCount: longQuestions.length,
+            testId: createdTest.id,
+          }).catch(() => {});
+        }
+      }
       const summaryParts: string[] = [];
       if (questions.length > 0) summaryParts.push(`${questions.length} MCQs`);
       if (shortQuestions.length > 0) summaryParts.push(`${shortQuestions.length} Short`);
@@ -426,12 +962,13 @@ export function TestGeneratorPanel({
       const summaryLabel = summaryParts.join(' + ');
       const classLabel = effectiveAllowedGrades.join(', ');
 
+      const negNote = negativeMarking ? ` · Negative Marking: -${negativeMarksPerWrong}/wrong` : '';
       setSuccessMsg(
         !publishToStudents
-          ? `Saved "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}) as Paused / Print-Only (hidden from students).`
+          ? `Saved "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}${negNote}) as Paused / Print-Only (hidden from students).`
           : scheduledIso
-            ? `Published "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}) for ${classLabel} — Starts ${new Date(scheduledIso).toLocaleString()}${scheduledEndIso ? `, closes ${new Date(scheduledEndIso).toLocaleString()}` : ''}.`
-            : `Published "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}) for ${classLabel}${scheduledEndIso ? ` — Active until ${new Date(scheduledEndIso).toLocaleString()}` : ' — Active immediately'}.`,
+            ? `Published "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}${negNote}) for ${classLabel} — Starts ${new Date(scheduledIso).toLocaleString()}${scheduledEndIso ? `, closes ${new Date(scheduledEndIso).toLocaleString()}` : ''}.`
+            : `Published "${title.trim() || `${grade} ${subject}`}" (${summaryLabel}${negNote}) for ${classLabel}${scheduledEndIso ? ` — Active until ${new Date(scheduledEndIso).toLocaleString()}` : ' — Active immediately'}.`,
       );
       setQuestions([]);
       setShortQuestions([]);
@@ -449,12 +986,9 @@ export function TestGeneratorPanel({
     }
   }
 
-  const effectiveModeLabel =
-    (creatorRole === 'admin' && deliveryMode !== 'inherit'
-      ? deliveryMode
-      : systemSettings.resultMode) === 'instant'
-      ? 'Instant Result & Explanation'
-      : 'Admin Controlled Result Release';
+  const effectiveResolvedMode =
+    deliveryMode !== 'inherit' ? deliveryMode : systemSettings.resultMode;
+  const effectiveModeLabel = getResultModeShortLabel(effectiveResolvedMode);
 
   const generateButtonSummary = (() => {
     const parts: string[] = [];
@@ -476,7 +1010,37 @@ export function TestGeneratorPanel({
   })();
 
   return (
-    <div className="space-y-6">
+    <div ref={panelRootRef} className="space-y-6">
+      {editingTest && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+              <Pencil className="w-3.5 h-3.5" />
+              Editing Published Paper ({editingTest.grade} · {editingTest.subject})
+            </div>
+            <p className="text-xs text-amber-800 mt-0.5">
+              Edit any question, option, correct answer, or click <strong>Replace with AI</strong> below, then click <strong>Save Updated Paper</strong>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              loadedEditIdRef.current = null;
+              setQuestions([]);
+              setShortQuestions([]);
+              setLongQuestions([]);
+              setTitle('');
+              setErrorMsg(null);
+              onCancelEdit?.();
+            }}
+            className="px-3 py-1.5 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            Cancel Edit
+          </button>
+        </div>
+      )}
+
       {/* Configuration Card */}
       <div className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-slate-200">
@@ -499,44 +1063,61 @@ export function TestGeneratorPanel({
           <label className="block text-xs font-semibold text-slate-700 mb-2">
             Examination Board / Textbook Syllabus
           </label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {EXAM_BOARDS.map((b) => {
-              const isSelected = board === b.value;
-              return (
-                <button
-                  key={b.value}
-                  type="button"
-                  onClick={() => {
-                    setBoard(b.value);
-                    setSelectedChapters([]);
-                    setTopic('');
-                    setPaperHeaderStyle((prev) => {
-                      if (prev === 'apsacs_official') return prev;
-                      return b.value === 'fbise_nbf' ? 'fbise_official' : 'standard';
-                    });
-                    applyPatternToForm(b.value, grade, subject, patternMode);
-                  }}
-                  className={`text-left px-4 py-3 rounded-lg border transition-colors cursor-pointer flex items-center justify-between gap-3 ${
-                    isSelected
-                      ? 'bg-blue-50 border-blue-700 text-blue-950'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <div>
-                    <div className="text-sm font-semibold">{b.shortLabel}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{b.label}</div>
-                  </div>
-                  <span
-                    className={`w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center ${
-                      isSelected ? 'border-blue-700' : 'border-slate-400'
+          {isRestrictedBoard ? (
+            <div className="px-4 py-3 rounded-lg border border-blue-200 bg-blue-50/70 text-blue-950 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold">{getBoardEditionLabel(activeBoardEdition)}</div>
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  {activeBoardEdition === 'punjab_ptb'
+                    ? 'Punjab Board (BISE · PTB / PCTB) exclusive edition — all papers & chapters follow Punjab Textbook Board.'
+                    : 'Federal Board (FBISE · National Book Foundation — NBF) exclusive edition — all papers & chapters follow FBISE syllabus.'}
+                </div>
+              </div>
+              <span className="px-2.5 py-1 text-[11px] font-bold bg-white border border-blue-200 text-blue-800 rounded shrink-0">
+                Board Locked
+              </span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {EXAM_BOARDS.map((b) => {
+                const isSelected = board === b.value;
+                return (
+                  <button
+                    key={b.value}
+                    type="button"
+                    onClick={() => {
+                      setBoard(b.value);
+                      setSelectedChapters([]);
+                      setTopic('');
+                      setPaperHeaderStyle((prev) => {
+                        if (b.value === 'punjab_ptb') return prev === 'apsacs_official' ? 'standard' : prev;
+                        if (prev === 'apsacs_official') return prev;
+                        return 'fbise_official';
+                      });
+                      applyPatternToForm(b.value, grade, subject, patternMode);
+                    }}
+                    className={`text-left px-4 py-3 rounded-lg border transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                      isSelected
+                        ? 'bg-blue-50 border-blue-700 text-blue-950'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                     }`}
                   >
-                    {isSelected && <span className="w-2 h-2 rounded-full bg-blue-700" />}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                    <div>
+                      <div className="text-sm font-semibold">{b.shortLabel}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">{b.label}</div>
+                    </div>
+                    <span
+                      className={`w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center ${
+                        isSelected ? 'border-blue-700' : 'border-slate-400'
+                      }`}
+                    >
+                      {isSelected && <span className="w-2 h-2 rounded-full bg-blue-700" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Official Federal Board (FBISE / APSACS Unified) Pattern Selector + Auto-Synced Breakdown */}
@@ -611,6 +1192,11 @@ export function TestGeneratorPanel({
               <div className="font-bold text-slate-900 tabular-nums">
                 {activeOfficialPattern.mcqCount} MCQs = {activeOfficialPattern.sectionAMarks} Marks ({activeOfficialPattern.sectionATimeMinutes} Min)
               </div>
+              {activeMcqSplit.scenarioCount > 0 && (
+                <div className="text-[10px] font-semibold text-indigo-700 mt-0.5 tabular-nums">
+                  {activeMcqSplit.generalCount} General + {activeMcqSplit.scenarioCount} Scenario ({activeMcqSplit.scenarioSetsCount} × 4 MCQs)
+                </div>
+              )}
             </div>
             <div className="bg-white border border-slate-200 rounded px-2.5 py-1.5">
               <div className="text-[10px] uppercase font-semibold text-slate-500">Section-B (Q.2)</div>
@@ -641,13 +1227,13 @@ export function TestGeneratorPanel({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 mb-5">
           <div className="lg:col-span-2">
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Class / Grade
+              Class / Grade {editingTest ? '(Locked while editing)' : ''}
             </label>
             <select
               value={effectiveLockedGrade ?? grade}
-              disabled={Boolean(effectiveLockedGrade)}
+              disabled={Boolean(effectiveLockedGrade) || Boolean(editingTest)}
               onChange={(e) => {
-                if (effectiveLockedGrade) return;
+                if (effectiveLockedGrade || editingTest) return;
                 const nextGrade = e.target.value as GradeLevel;
                 setGrade(nextGrade);
                 setAllowedGrades([nextGrade]);
@@ -667,18 +1253,20 @@ export function TestGeneratorPanel({
 
           <div className="lg:col-span-2">
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Subject
+              Subject {editingTest ? '(Locked while editing)' : ''}
             </label>
             <select
               value={subject}
+              disabled={Boolean(editingTest)}
               onChange={(e) => {
+                if (editingTest) return;
                 const nextSubject = e.target.value as SubjectName;
                 setSubject(nextSubject);
                 setSelectedChapters([]);
                 setTopic('');
                 applyPatternToForm(board, grade, nextSubject, patternMode);
               }}
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 disabled:text-slate-700"
             >
               {SUBJECT_GROUPS.map((group) => (
                 <optgroup key={group.label} label={group.label}>
@@ -776,7 +1364,7 @@ export function TestGeneratorPanel({
         </div>
 
         {/* Official FBISE Assessment Framework Compliance Notice */}
-        {board === 'fbise_nbf' && exclusionProfile && (
+        {board === 'fbise_nbf' && (
           <div className="mb-5 p-3 rounded-lg bg-emerald-50/80 border border-emerald-200 text-xs text-emerald-950 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-bold text-emerald-900">
@@ -802,16 +1390,46 @@ export function TestGeneratorPanel({
                 </button>
               )}
             </div>
-            <p className="text-[11px] text-emerald-900 leading-relaxed">
-              Only <strong>Summative for Written Theory</strong> SLOs are included. Formative &amp; Practical-Only (PBA / Domain N/G/X) topics are automatically excluded from generated MCQs &amp; subjective questions.
-              {excludedWholeChapterCount > 0 && !includePbaChapters && (
+            {subject === 'English' || subject === 'Urdu' ? (
+              <p className="text-[11px] text-emerald-900 leading-relaxed">
+                <strong>FBISE Competency &amp; Framework Mode:</strong>{' '}
+                {subject === 'Urdu'
+                  ? 'انگریزی و اردو کے پیپرز سبق کے رٹے کے بجائے FBISE فریم ورک کے مطابق غیر درسی تفہیمِ عبارت (Unseen Comprehension)، اشعار کی تفہیم، عملی قواعد/علمِ بیان (تشبیہ، استعارہ، تلمیح، کنایہ)، اور خط/درخواست/مضمون/تلخیص پر مبنی بنائے جاتے ہیں۔'
+                  : 'Papers follow the FBISE Competency Framework (SLO-based Grammar & Vocabulary MCQs, Unseen Prose Comprehension Passage, Poetry Stanza Analysis, Applied Grammar/Correction, and Formal Writing Tasks) instead of rote chapter story recall.'}
+              </p>
+            ) : (
+              <p className="text-[11px] text-emerald-900 leading-relaxed">
+                Only <strong>Summative for Written Theory</strong> SLOs are included. Formative &amp; Practical-Only (PBA / Domain N/G/X) topics are automatically excluded from generated MCQs &amp; subjective questions.
+                {excludedWholeChapterCount > 0 && !includePbaChapters && (
+                  <span>
+                    {' '}
+                    Excluded non-exam units hidden from theory list:{' '}
+                    <strong>{exclusionProfile?.excludedWholeChapters.join(', ')}</strong>.
+                  </span>
+                )}
+              </p>
+            )}
+            {(subject === 'Math' ||
+              subject === 'General Math' ||
+              subject === 'Physics' ||
+              subject === 'Chemistry') && (
+              <div className="text-[11px] font-medium text-indigo-900 bg-indigo-50/80 border border-indigo-200 rounded px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  {' '}
-                  Excluded non-exam units hidden from theory list:{' '}
-                  <strong>{exclusionProfile.excludedWholeChapters.join(', ')}</strong>.
+                  True Mathematical Typography Active: Equations render in Cambridge Cambria serif notation (
+                  <code className="font-mono">$...$</code> inline or{' '}
+                  <code className="font-mono">$$...$$</code> display, supporting{' '}
+                  <code className="font-mono">\dfrac</code>, <code className="font-mono">\dd</code>,{' '}
+                  <code className="font-mono">\ee</code>, <code className="font-mono">\RR</code>).
                 </span>
-              )}
-            </p>
+                <button
+                  type="button"
+                  onClick={() => setShowCambridgeMathModal(true)}
+                  className="text-[11px] font-semibold text-indigo-900 bg-white hover:bg-indigo-100 border border-indigo-300 px-2 py-0.5 rounded cursor-pointer transition-colors shrink-0"
+                >
+                  Math Studio &amp; Macros
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -1081,24 +1699,26 @@ export function TestGeneratorPanel({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                FBISE Official Header
+                {board === 'punjab_ptb' ? 'Punjab Board Official (OMR)' : 'FBISE Official Header'}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPaperHeaderStyle('apsacs_official');
-                  if (!examLabel.trim()) {
-                    setExamLabel('Pre-Board Examination (Cold & Warm Region)');
-                  }
-                }}
-                className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
-                  paperHeaderStyle === 'apsacs_official'
-                    ? 'bg-emerald-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                APSACS Monogram &amp; First Page
-              </button>
+              {board !== 'punjab_ptb' && activeBoardEdition !== 'punjab_ptb' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaperHeaderStyle('apsacs_official');
+                    if (!examLabel.trim()) {
+                      setExamLabel('Pre-Board Examination (Cold & Warm Region)');
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                    paperHeaderStyle === 'apsacs_official'
+                      ? 'bg-emerald-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  APSACS Monogram &amp; First Page
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1385,24 +2005,161 @@ export function TestGeneratorPanel({
               </p>
             </div>
 
-            {creatorRole === 'admin' && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Result &amp; Answer Check Mode
+              </label>
+              <select
+                value={deliveryMode}
+                disabled={Boolean(editingTest)}
+                onChange={(e) => setDeliveryMode(e.target.value as TestDeliveryOverride)}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 disabled:text-slate-600"
+              >
+                <option value="inherit">
+                  Follow Global Admin Setting ({getResultModeShortLabel(systemSettings.resultMode)})
+                </option>
+                <option value="instant">Option 1: Instant Result (After Submit)</option>
+                <option value="admin_review">Option 2: Admin Controlled Release (Later)</option>
+                <option value="instant_per_question">
+                  Option 3: Live Check on Next (Red Wrong / Green Right)
+                </option>
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                {effectiveResolvedMode === 'instant_per_question'
+                  ? 'Pressing Next locks each MCQ and shows Red (Wrong) / Green (Right) immediately; wrong picks stay wrong in final score.'
+                  : effectiveResolvedMode === 'admin_review'
+                    ? 'Scores stay held until Admin/Teacher releases results.'
+                    : 'Final score and status appear right after submitting the test.'}
+              </p>
+            </div>
+          </div>
+
+          {/* Negative Marking Configuration */}
+          <div className={`p-3.5 rounded-lg border transition-colors ${negativeMarking ? 'bg-rose-50/70 border-rose-200' : 'bg-slate-50 border-slate-200'}`}>
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Result Release Mode (Admin Control)
-                </label>
-                <select
-                  value={deliveryMode}
-                  onChange={(e) => setDeliveryMode(e.target.value as TestDeliveryOverride)}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  <option value="inherit">
-                    Follow Global Admin Setting ({systemSettings.resultMode === 'instant' ? 'Option 1: Instant' : 'Option 2: Admin Review'})
-                  </option>
-                  <option value="instant">Option 1: Force Instant Result</option>
-                  <option value="admin_review">Option 2: Force Admin Controlled Release</option>
-                </select>
+                <div className="text-xs font-bold text-slate-900">
+                  Negative Marking on Wrong MCQ Answers (Publish Option)
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                  {negativeMarking ? (
+                    <>
+                      <strong className="text-emerald-700">Correct: +{marksPerQuestion}</strong> ·{' '}
+                      <strong className="text-rose-700">Wrong: -{negativeMarksPerWrong}</strong> ·{' '}
+                      <strong className="text-slate-700">Unanswered: 0</strong>{' '}
+                      <span className="text-slate-500">
+                        (e.g. 25 Right + 25 Wrong = {Math.round((25 * marksPerQuestion - 25 * negativeMarksPerWrong) * 100) / 100} Marks)
+                      </span>
+                    </>
+                  ) : (
+                    <>No marks deducted for wrong answers (Correct: +{marksPerQuestion}, Wrong: 0, Skipped: 0).</>
+                  )}
+                </p>
               </div>
-            )}
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="inline-flex p-0.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setNegativeMarking(false)}
+                    className={`px-3 py-1.5 rounded-md cursor-pointer transition-colors ${
+                      !negativeMarking
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    No Negative Marking
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNegativeMarking(true);
+                      if (negativeMarksPerWrong <= 0) setNegativeMarksPerWrong(1);
+                    }}
+                    className={`px-3 py-1.5 rounded-md cursor-pointer transition-colors ${
+                      negativeMarking
+                        ? 'bg-rose-700 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Yes (−{negativeMarksPerWrong}/Wrong)
+                  </button>
+                </div>
+
+                {negativeMarking && (
+                  <select
+                    value={negativeMarksPerWrong}
+                    onChange={(e) => setNegativeMarksPerWrong(Number(e.target.value))}
+                    aria-label="Negative marks deducted per wrong MCQ"
+                    className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-rose-300 text-rose-900 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500 tabular-nums"
+                  >
+                    <option value={0.25}>-0.25 / Wrong</option>
+                    <option value={0.5}>-0.5 / Wrong</option>
+                    <option value={1}>-1 / Wrong (Standard)</option>
+                    <option value={2}>-2 / Wrong</option>
+                  </select>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Exam Seating & Question Order (Individual / Home vs In-Room Shuffled) */}
+          <div
+            className={`p-3.5 rounded-lg border transition-colors ${
+              shuffleQuestions
+                ? 'bg-indigo-50/75 border-indigo-200'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-slate-900 inline-flex items-center gap-1.5">
+                  <Shuffle className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                  Exam Seating &amp; Question Order (Anti-Cheating Option)
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {shuffleQuestions ? (
+                    <>
+                      <strong className="text-indigo-900">In-Room / Group Exam ON:</strong> Same
+                      exact questions for everyone, but every student gets a{' '}
+                      <strong>unique shuffled Q# sequence</strong> so students in the same room
+                      cannot ask each other by question number.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-slate-800">Individual / Home Mode (Default):</strong>{' '}
+                      All students receive the same standard Q1, Q2, Q3 order (ideal when students
+                      attempt from home separately).
+                    </>
+                  )}
+                </p>
+              </div>
+
+              <div className="inline-flex p-0.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold shrink-0 self-start md:self-center">
+                <button
+                  type="button"
+                  onClick={() => setShuffleQuestions(false)}
+                  className={`px-3 py-1.5 rounded-md cursor-pointer transition-colors ${
+                    !shuffleQuestions
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Same Order (Home)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShuffleQuestions(true)}
+                  className={`px-3 py-1.5 rounded-md cursor-pointer transition-colors ${
+                    shuffleQuestions
+                      ? 'bg-indigo-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Shuffle / Student (In-Room)
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1434,7 +2191,7 @@ export function TestGeneratorPanel({
 
           <button
             type="button"
-            onClick={handleAddManualQuestion}
+            onClick={() => handleAddManualQuestion()}
             className="px-4 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -1443,7 +2200,7 @@ export function TestGeneratorPanel({
 
           <button
             type="button"
-            onClick={handleAddManualShortQuestion}
+            onClick={() => handleAddManualShortQuestion()}
             className="px-4 py-2.5 text-sm font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -1452,7 +2209,7 @@ export function TestGeneratorPanel({
 
           <button
             type="button"
-            onClick={handleAddManualLongQuestion}
+            onClick={() => handleAddManualLongQuestion()}
             className="px-4 py-2.5 text-sm font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -1464,6 +2221,37 @@ export function TestGeneratorPanel({
       {/* Generated Question Review & Publish Form */}
       {hasAnyPaperContent && (
         <form onSubmit={handlePublish} className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
+          <div className="px-3.5 py-2.5 rounded-lg bg-blue-50/70 border border-blue-200 text-xs text-blue-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span>
+              <strong>Review &amp; Edit Before Saving:</strong> Edit any question directly, click <strong>Replace with AI</strong> to swap it, click <strong>+ Add</strong> to insert a new question right below, or click <strong>Remove</strong>.
+            </span>
+          </div>
+
+          {lastRemovedItem && (
+            <div className="px-3.5 py-2.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>{lastRemovedItem.label} removed.</strong> You can restore it or click <strong>+ Add</strong> inside any section to add a new question.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleUndoRemove}
+                  className="px-2.5 py-1 font-semibold bg-white border border-amber-400 text-amber-900 hover:bg-amber-100 rounded cursor-pointer"
+                >
+                  Undo Remove
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLastRemovedItem(null)}
+                  className="text-amber-700 hover:text-amber-950 p-1 cursor-pointer"
+                  aria-label="Dismiss notice"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-slate-200">
             <div className="flex-1">
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1480,6 +2268,35 @@ export function TestGeneratorPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {editingTest && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    loadedEditIdRef.current = null;
+                    setQuestions([]);
+                    setShortQuestions([]);
+                    setLongQuestions([]);
+                    setTitle('');
+                    setErrorMsg(null);
+                    onCancelEdit?.();
+                  }}
+                  className="px-4 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Cancel Edit
+                </button>
+              )}
+
+              {questions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowFourSetsModal(true)}
+                  className="px-4 py-2.5 text-sm font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Layers className="w-4 h-4" />
+                  4 MCQ Sets (A / B / C / D)
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setShowPrintModal(true)}
@@ -1494,37 +2311,216 @@ export function TestGeneratorPanel({
                 disabled={publishing}
                 className="px-5 py-2.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
-                {publishing ? 'Publishing...' : `Publish Paper (${publishButtonSummary})`}
+                {publishing
+                  ? editingTest
+                    ? 'Saving Changes...'
+                    : 'Publishing...'
+                  : editingTest
+                    ? `Save Updated Paper (${publishButtonSummary})`
+                    : `Publish Paper (${publishButtonSummary})`}
               </button>
             </div>
           </div>
 
-          {/* Section A: MCQs */}
           {questions.length > 0 && (
-            <div className="space-y-4">
-              <h3 className="font-display text-sm font-bold uppercase tracking-wider text-slate-700">
-                Section A — Multiple Choice Questions ({questions.length})
-              </h3>
-              <div className="space-y-5">
-                {questions.map((q, qIdx) => (
-                  <div
-                    key={qIdx}
-                    className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3"
+            <div className={`px-4 py-3 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${negativeMarking ? 'bg-rose-50 border-rose-200' : 'bg-slate-50 border-slate-200'}`}>
+              <div className="text-xs">
+                <span className="font-bold text-slate-900">Negative Marking Setting Before Publishing: </span>
+                <span className="text-slate-700 tabular-nums">
+                  {negativeMarking
+                    ? `Enabled (+${marksPerQuestion} Right, -${negativeMarksPerWrong} Wrong, 0 Skipped — 25 Right + 25 Wrong = ${Math.round((25 * marksPerQuestion - 25 * negativeMarksPerWrong) * 100) / 100})`
+                    : `Disabled (+${marksPerQuestion} Right, 0 Wrong, 0 Skipped)`}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setNegativeMarking(false)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md border cursor-pointer ${
+                    !negativeMarking
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  No Negative Marking
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNegativeMarking(true);
+                    if (negativeMarksPerWrong <= 0) setNegativeMarksPerWrong(1);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md border cursor-pointer ${
+                    negativeMarking
+                      ? 'bg-rose-700 border-rose-700 text-white'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-rose-50'
+                  }`}
+                >
+                  Apply Negative (-{negativeMarksPerWrong}/Wrong)
+                </button>
+                {negativeMarking && (
+                  <select
+                    value={negativeMarksPerWrong}
+                    onChange={(e) => setNegativeMarksPerWrong(Number(e.target.value))}
+                    aria-label="Penalty per wrong answer"
+                    className="px-2 py-1 text-xs font-semibold bg-white border border-rose-300 text-rose-900 rounded-md tabular-nums"
                   >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-xs text-slate-600 tabular-nums">
-                        <span className="font-semibold text-slate-900">MCQ {qIdx + 1}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{q.topicTag || subject}</span>
+                    <option value={0.25}>-0.25</option>
+                    <option value={0.5}>-0.5</option>
+                    <option value={1}>-1</option>
+                    <option value={2}>-2</option>
+                  </select>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Section A: MCQs */}
+          {questions.length > 0 && (() => {
+            const totalScenQuestions = questions.filter((item) => Boolean((item.scenarioText ?? '').trim())).length;
+            const totalGeneralQuestions = questions.length - totalScenQuestions;
+            let scenarioCounter = 0;
+
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-sm font-bold uppercase tracking-wider text-slate-700">
+                    Section A — Multiple Choice Questions ({questions.length})
+                  </h3>
+                  {totalScenQuestions > 0 && (
+                    <span className="text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-md tabular-nums">
+                      {totalGeneralQuestions} General + {totalScenQuestions} Scenario-Based
+                    </span>
+                  )}
+                </div>
+                <div className="space-y-5">
+                  {questions.map((q, qIdx) => {
+                    const scenText = (q.scenarioText ?? '').trim();
+                    const prevScenText = qIdx > 0 ? (questions[qIdx - 1]?.scenarioText ?? '').trim() : '';
+                    const scenKey = (q.scenarioId ?? '').trim() || scenText;
+                    const prevScenKey =
+                      qIdx > 0
+                        ? (questions[qIdx - 1]?.scenarioId ?? '').trim() || prevScenText
+                        : '';
+                    const isScenarioStart = Boolean(scenText) && (qIdx === 0 || scenKey !== prevScenKey);
+
+                    const nextQ = qIdx + 1 < questions.length ? questions[qIdx + 1] : undefined;
+                    const nextScenKey = nextQ
+                      ? (nextQ.scenarioId ?? '').trim() || (nextQ.scenarioText ?? '').trim()
+                      : '';
+                    const isScenarioEnd = Boolean(scenText) && scenKey !== nextScenKey;
+
+                    let scenarioEndIdx = qIdx;
+                    let currentScenarioNum = 0;
+                    if (isScenarioStart) {
+                      scenarioCounter += 1;
+                      currentScenarioNum = scenarioCounter;
+                      while (scenarioEndIdx + 1 < questions.length) {
+                        const candidateQ = questions[scenarioEndIdx + 1];
+                        const candidateKey =
+                          (candidateQ?.scenarioId ?? '').trim() || (candidateQ?.scenarioText ?? '').trim();
+                        if (candidateKey === scenKey) {
+                          scenarioEndIdx += 1;
+                        } else {
+                          break;
+                        }
+                      }
+                    }
+
+                    const scenarioAddKey = `scen:${scenKey || qIdx}`;
+
+                    return (
+                      <React.Fragment key={qIdx}>
+                        {isScenarioStart && (
+                          <div className="p-4 bg-indigo-50/70 border-2 border-indigo-300 rounded-xl space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-bold uppercase tracking-wider text-indigo-900">
+                                Scenario {currentScenarioNum} — Linked MCQs (Q.{qIdx + 1} to Q.{scenarioEndIdx + 1})
+                              </span>
+                              <input
+                                type="text"
+                                maxLength={160}
+                                value={q.scenarioTitle ?? ''}
+                                onChange={(e) =>
+                                  handleUpdateScenarioGroup(qIdx, { scenarioTitle: e.target.value })
+                                }
+                                placeholder={`Scenario ${currentScenarioNum} Title...`}
+                                className="sm:w-72 px-2.5 py-1 text-xs font-semibold bg-white border border-indigo-200 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-600 text-indigo-950"
+                              />
+                            </div>
+                            <textarea
+                              rows={3}
+                              value={q.scenarioText ?? ''}
+                              onChange={(e) =>
+                                handleUpdateScenarioGroup(qIdx, { scenarioText: e.target.value })
+                              }
+                              placeholder="Enter scenario / case-study passage shared across these linked MCQs..."
+                              className="w-full px-3 py-2 text-sm bg-white border border-indigo-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600 text-slate-900"
+                            />
+                            {hasMathNotation(q.scenarioText) && (
+                              <div className="px-3 py-2 rounded-lg bg-white border border-indigo-200/80 text-xs text-slate-900 math-paper-prose">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 block mb-0.5 font-sans">
+                                  Rendered Math Preview
+                                </span>
+                                <MathText text={q.scenarioText} preserveLineBreaks />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        <div
+                          className={`p-4 border rounded-lg space-y-3 ${
+                            scenText
+                              ? 'bg-indigo-50/25 border-indigo-200'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 text-xs text-slate-600 tabular-nums">
+                              <span className="font-semibold text-slate-900">MCQ {qIdx + 1}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{q.topicTag || subject}</span>
+                              {scenText && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-bold bg-indigo-100 text-indigo-800 rounded">
+                                  Scenario MCQ
+                                </span>
+                              )}
+                            </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={replacingTarget !== null || addingTarget !== null || generating}
+                          onClick={() => void handleRegenerateSingleItem('mcq', qIdx)}
+                          className="text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 disabled:opacity-50 px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${
+                              replacingTarget?.type === 'mcq' && replacingTarget.index === qIdx
+                                ? 'animate-spin'
+                                : ''
+                            }`}
+                          />
+                          {replacingTarget?.type === 'mcq' && replacingTarget.index === qIdx
+                            ? 'Replacing...'
+                            : 'Replace with AI'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddManualQuestion(qIdx)}
+                          title="Insert a new MCQ directly below"
+                          className="text-xs font-semibold text-emerald-700 bg-white border border-emerald-200 hover:bg-emerald-50 px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Add
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveQuestion(qIdx)}
+                          className="text-xs text-red-600 hover:text-red-800 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Remove
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveQuestion(qIdx)}
-                        className="text-xs text-red-600 hover:text-red-800 inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Remove
-                      </button>
                     </div>
 
                     <textarea
@@ -1580,11 +2576,109 @@ export function TestGeneratorPanel({
                       placeholder="Explanation shown when results are released..."
                       className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 text-slate-700"
                     />
+                    {(hasMathNotation(q.prompt) ||
+                      q.options.some((opt) => hasMathNotation(opt)) ||
+                      hasMathNotation(q.explanation)) && (
+                      <div className="px-3 py-2 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 space-y-1.5 math-paper-prose">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block font-sans">
+                          Rendered Math Preview
+                        </span>
+                        <div className="font-medium text-slate-950">
+                          <MathText text={q.prompt} preserveLineBreaks />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-slate-800">
+                          {q.options.map((opt, optIdx) => (
+                            <div key={optIdx} className="flex items-baseline gap-1">
+                              <span className="font-mono text-[11px] font-semibold text-slate-600">
+                                ({String.fromCharCode(65 + optIdx)})
+                              </span>
+                              <MathText text={opt} />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                ))}
+                        {isScenarioEnd && (
+                          <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-2 bg-indigo-50/50 border border-dashed border-indigo-300 rounded-lg">
+                            <span className="text-xs text-indigo-900 font-medium mr-auto">
+                              Need another MCQ in Scenario {scenarioCounter}?
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleAddManualQuestion(qIdx, {
+                                  scenarioId: q.scenarioId || scenKey,
+                                  scenarioTitle: q.scenarioTitle,
+                                  scenarioText: q.scenarioText,
+                                })
+                              }
+                              className="text-xs font-semibold text-indigo-900 bg-white border border-indigo-300 hover:bg-indigo-100 px-3 py-1.5 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              Add Blank to Scenario {scenarioCounter}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={addingTarget !== null || replacingTarget !== null || generating}
+                              onClick={() =>
+                                void handleAddAiQuestion('scenario_mcq', {
+                                  insertAfterIdx: qIdx,
+                                  targetKey: scenarioAddKey,
+                                  scenarioId: q.scenarioId || scenKey,
+                                  scenarioTitle: q.scenarioTitle,
+                                  scenarioText: q.scenarioText,
+                                })
+                              }
+                              className="text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 px-3 py-1.5 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {addingTarget === scenarioAddKey ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Plus className="w-3.5 h-3.5" />
+                              )}
+                              {addingTarget === scenarioAddKey
+                                ? 'Generating...'
+                                : `AI Add 1 to Scenario ${scenarioCounter}`}
+                            </button>
+                          </div>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                  <span className="text-xs text-slate-500">
+                    Section A total: <strong className="text-slate-800">{questions.length} MCQs</strong>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAddManualQuestion()}
+                      className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Blank MCQ
+                    </button>
+                    <button
+                      type="button"
+                      disabled={addingTarget !== null || replacingTarget !== null || generating}
+                      onClick={() => void handleAddAiQuestion('general_mcq')}
+                      className="text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {addingTarget === 'general_mcq' ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5" />
+                      )}
+                      {addingTarget === 'general_mcq' ? 'Generating MCQ...' : 'AI Add 1 MCQ'}
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Section B: Short Questions */}
           {shortQuestions.length > 0 && (
@@ -1616,7 +2710,7 @@ export function TestGeneratorPanel({
                           <span aria-hidden="true">·</span>
                           <span>{sq.topicTag || subject}</span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-2.5">
                           <button
                             type="button"
                             onClick={() =>
@@ -1649,6 +2743,32 @@ export function TestGeneratorPanel({
                               className="w-16 px-2 py-1 text-xs bg-white border border-slate-300 rounded tabular-nums"
                             />
                           </label>
+                          <button
+                            type="button"
+                            disabled={replacingTarget !== null || addingTarget !== null || generating}
+                            onClick={() => void handleRegenerateSingleItem('short', idx)}
+                            className="text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 disabled:opacity-50 px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${
+                                replacingTarget?.type === 'short' && replacingTarget.index === idx
+                                  ? 'animate-spin'
+                                  : ''
+                              }`}
+                            />
+                            {replacingTarget?.type === 'short' && replacingTarget.index === idx
+                              ? 'Replacing...'
+                              : 'Replace with AI'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleAddManualShortQuestion(idx)}
+                            title="Insert a new Short Question directly below"
+                            className="text-xs font-semibold text-emerald-700 bg-white border border-emerald-200 hover:bg-emerald-50 px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Add
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleRemoveShortQuestion(idx)}
@@ -1702,9 +2822,56 @@ export function TestGeneratorPanel({
                           />
                         </div>
                       )}
+
+                      {(hasMathNotation(sq.prompt) ||
+                        hasMathNotation(sq.suggestedAnswer) ||
+                        hasMathNotation(sq.orPrompt)) && (
+                        <div className="px-3 py-2 rounded-lg bg-white border border-teal-200/80 text-xs text-slate-900 space-y-1 math-paper-prose">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-teal-700 block font-sans">
+                            Rendered Math Preview
+                          </span>
+                          <div className="font-medium text-slate-950">
+                            <MathText text={sq.prompt} preserveLineBreaks />
+                          </div>
+                          {sq.orPrompt?.trim() && (
+                            <div className="pt-1 border-t border-teal-100 text-slate-800">
+                              <span className="font-sans text-[10px] font-bold text-teal-700 mr-1">OR:</span>
+                              <MathText text={sq.orPrompt} preserveLineBreaks />
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-teal-200/70">
+                <span className="text-xs text-slate-500">
+                  Short section total: <strong className="text-teal-900">{shortQuestions.length} parts</strong>
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleAddManualShortQuestion()}
+                    className="text-xs font-semibold text-teal-900 bg-teal-50 border border-teal-300 hover:bg-teal-100 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Blank Short Q
+                  </button>
+                  <button
+                    type="button"
+                    disabled={addingTarget !== null || replacingTarget !== null || generating}
+                    onClick={() => void handleAddAiQuestion('short')}
+                    className="text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {addingTarget === 'short' ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Plus className="w-3.5 h-3.5" />
+                    )}
+                    {addingTarget === 'short' ? 'Generating Short Q...' : 'AI Add 1 Short Q'}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -1739,7 +2906,7 @@ export function TestGeneratorPanel({
                           <span aria-hidden="true">·</span>
                           <span>{lq.topicTag || subject}</span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-2.5">
                           <button
                             type="button"
                             onClick={() =>
@@ -1772,6 +2939,32 @@ export function TestGeneratorPanel({
                               className="w-16 px-2 py-1 text-xs bg-white border border-slate-300 rounded tabular-nums"
                             />
                           </label>
+                          <button
+                            type="button"
+                            disabled={replacingTarget !== null || addingTarget !== null || generating}
+                            onClick={() => void handleRegenerateSingleItem('long', idx)}
+                            className="text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 disabled:opacity-50 px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${
+                                replacingTarget?.type === 'long' && replacingTarget.index === idx
+                                  ? 'animate-spin'
+                                  : ''
+                              }`}
+                            />
+                            {replacingTarget?.type === 'long' && replacingTarget.index === idx
+                              ? 'Replacing...'
+                              : 'Replace with AI'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleAddManualLongQuestion(idx)}
+                            title="Insert a new Long Question directly below"
+                            className="text-xs font-semibold text-emerald-700 bg-white border border-emerald-200 hover:bg-emerald-50 px-2.5 py-1 rounded inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Add
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleRemoveLongQuestion(idx)}
@@ -1825,9 +3018,56 @@ export function TestGeneratorPanel({
                           />
                         </div>
                       )}
+
+                      {(hasMathNotation(lq.prompt) ||
+                        hasMathNotation(lq.suggestedAnswer) ||
+                        hasMathNotation(lq.orPrompt)) && (
+                        <div className="px-3 py-2 rounded-lg bg-white border border-indigo-200/80 text-xs text-slate-900 space-y-1 math-paper-prose">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 block font-sans">
+                            Rendered Math Preview
+                          </span>
+                          <div className="font-medium text-slate-950">
+                            <MathText text={lq.prompt} preserveLineBreaks />
+                          </div>
+                          {lq.orPrompt?.trim() && (
+                            <div className="pt-1 border-t border-indigo-100 text-slate-800">
+                              <span className="font-sans text-[10px] font-bold text-indigo-700 mr-1">OR:</span>
+                              <MathText text={lq.orPrompt} preserveLineBreaks />
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-indigo-200/70">
+                <span className="text-xs text-slate-500">
+                  Long section total: <strong className="text-indigo-900">{longQuestions.length} parts</strong>
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleAddManualLongQuestion()}
+                    className="text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Blank Long Q
+                  </button>
+                  <button
+                    type="button"
+                    disabled={addingTarget !== null || replacingTarget !== null || generating}
+                    onClick={() => void handleAddAiQuestion('long')}
+                    className="text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {addingTarget === 'long' ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Plus className="w-3.5 h-3.5" />
+                    )}
+                    {addingTarget === 'long' ? 'Generating Long Q...' : 'AI Add 1 Long Q'}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -1848,14 +3088,88 @@ export function TestGeneratorPanel({
           sectionATimeMinutes={sectionATimeMinutes}
           patternLabel={patternLabel}
           marksPerQuestion={marksPerQuestion}
+          negativeMarking={negativeMarking}
+          negativeMarksPerWrong={negativeMarking ? negativeMarksPerWrong : 0}
           questions={questions}
           shortQuestions={shortQuestions}
           longQuestions={longQuestions}
           shortChoiceNote={shortChoiceNote.trim()}
           longChoiceNote={longChoiceNote.trim()}
           defaultPaperStyle={paperHeaderStyle}
+          onExportAction={(format, exportedTitle) => {
+            if (creatorRole !== 'teacher' && creatorRole !== 'admin') return;
+            const actorUid = firebaseUser?.uid || creatorUid;
+            const actorEmail = firebaseUser?.email || userProfile?.email || '';
+            const actorName =
+              creatorName.trim() ||
+              userProfile?.fullName?.trim() ||
+              (creatorRole === 'admin' ? 'Administrator' : 'Teacher');
+            if (!actorUid || !actorEmail) return;
+            void recordTeacherActivity({
+              teacherId: actorUid,
+              teacherName: actorName,
+              teacherEmail: actorEmail,
+              action: format === 'pdf' ? 'pdf_downloaded' : 'word_downloaded',
+              paperTitle: exportedTitle || `${grade} ${subject} Paper`,
+              grade,
+              subject,
+              board,
+              mcqCount: questions.length,
+              shortCount: shortQuestions.length,
+              longCount: longQuestions.length,
+              testId: editingTest?.id ?? '',
+            }).catch(() => {});
+          }}
           onClose={() => setShowPrintModal(false)}
         />
+      )}
+
+      {showFourSetsModal && questions.length > 0 && (
+        <McqFourSetsModal
+          title={title.trim() || `${grade} ${subject} Objective MCQs`}
+          board={board}
+          schoolName={schoolName.trim()}
+          examLabel={examLabel.trim()}
+          paperDate={paperDate.trim()}
+          patternLabel={patternLabel}
+          grade={grade}
+          subject={subject}
+          durationMinutes={sectionATimeMinutes || durationMinutes}
+          marksPerQuestion={marksPerQuestion}
+          negativeMarking={negativeMarking}
+          negativeMarksPerWrong={negativeMarking ? negativeMarksPerWrong : 0}
+          questions={questions}
+          defaultPaperStyle={paperHeaderStyle}
+          onExportAction={(format, exportedTitle) => {
+            if (creatorRole !== 'teacher' && creatorRole !== 'admin') return;
+            const actorUid = firebaseUser?.uid || creatorUid;
+            const actorEmail = firebaseUser?.email || userProfile?.email || '';
+            const actorName =
+              creatorName.trim() ||
+              userProfile?.fullName?.trim() ||
+              (creatorRole === 'admin' ? 'Administrator' : 'Teacher');
+            if (!actorUid || !actorEmail) return;
+            void recordTeacherActivity({
+              teacherId: actorUid,
+              teacherName: actorName,
+              teacherEmail: actorEmail,
+              action: format === 'pdf' ? 'pdf_downloaded' : 'word_downloaded',
+              paperTitle: exportedTitle || `${grade} ${subject} MCQs (Sets A-D)`,
+              grade,
+              subject,
+              board,
+              mcqCount: questions.length,
+              shortCount: 0,
+              longCount: 0,
+              testId: editingTest?.id ?? '',
+            }).catch(() => {});
+          }}
+          onClose={() => setShowFourSetsModal(false)}
+        />
+      )}
+
+      {showCambridgeMathModal && (
+        <CambridgeMathSampleModal onClose={() => setShowCambridgeMathModal(false)} />
       )}
     </div>
   );

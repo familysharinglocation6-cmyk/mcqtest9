@@ -20,14 +20,18 @@ import {
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import {
+  getActiveEditionBoard,
   getActiveEditionClass,
+  getBoardEditionShortBadge,
   getClassPathSlug,
   getEditionAllowedGrades,
   getEditionLabel,
   getEditionShortBadge,
+  isBoardRestricted,
   isBuildLockedEdition,
   isEditionRestricted,
   isGradeAllowedInEdition,
+  isTestBoardAllowed,
 } from '../config/appEdition';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import {
@@ -38,9 +42,11 @@ import {
   SubjectName,
   TestAttempt,
   getAttemptBreakdown,
+  getResultModeShortLabel,
   isSingleStudentGrade,
 } from '../types';
 import { TestRunner } from './TestRunner';
+import { AccountPasswordButton } from './AccountPasswordModal';
 import { DeveloperFooter } from './DeveloperFooter';
 import {
   buildStudentPerformanceReport,
@@ -178,6 +184,9 @@ export function StudentDashboard() {
   const editionGrades = getEditionAllowedGrades(activeEdition);
   const editionLabel = getEditionLabel(activeEdition);
   const editionBadge = getEditionShortBadge(activeEdition);
+  const activeBoard = getActiveEditionBoard();
+  const isRestrictedBoard = isBoardRestricted(activeBoard);
+  const boardBadge = getBoardEditionShortBadge(activeBoard);
 
   // Legacy 'All' class migration gate state
   const [selectedClassToLock, setSelectedClassToLock] = useState<GradeLevel>(editionGrades[0]);
@@ -269,6 +278,15 @@ export function StudentDashboard() {
     return map;
   }, [activeTests]);
 
+  const boardFilteredAttempts = useMemo(() => {
+    if (!isRestrictedBoard) return attempts;
+    return attempts.filter((a) => {
+      const test = activeTestsById.get(a.testId);
+      if (!test) return true;
+      return isTestBoardAllowed(test.board, activeBoard);
+    });
+  }, [attempts, isRestrictedBoard, activeTestsById, activeBoard]);
+
   const eligibleClassTests = useMemo(() => {
     const normalizedStudentGrade = studentGrade?.trim();
     if (!normalizedStudentGrade || !isSingleStudentGrade(normalizedStudentGrade)) {
@@ -276,12 +294,13 @@ export function StudentDashboard() {
     }
     return activeTests
       .filter((t) => t.isActive === true && t.createdByRole !== 'student_practice')
+      .filter((t) => isTestBoardAllowed(t.board, activeBoard))
       .filter((t) => {
         const allowed =
           t.allowedGrades && t.allowedGrades.length > 0 ? t.allowedGrades : [t.grade];
         return allowed.some((g) => String(g).trim() === normalizedStudentGrade);
       });
-  }, [activeTests, studentGrade]);
+  }, [activeTests, studentGrade, activeBoard]);
 
   const allPendingToTakeTests = useMemo(() => {
     return eligibleClassTests
@@ -324,14 +343,14 @@ export function StudentDashboard() {
       .sort((a, b) => (getScheduledEndMs(b) ?? 0) - (getScheduledEndMs(a) ?? 0));
   }, [eligibleClassTests, nowMs, attemptsByTestId]);
 
-  const totalResultsCount = attempts.length + allMissedTests.length;
+  const totalResultsCount = boardFilteredAttempts.length + allMissedTests.length;
 
   const resultAttendanceRows = useMemo(() => {
     type StudentRow =
       | { kind: 'attempt'; sortMs: number; attempt: TestAttempt }
       | { kind: 'absent'; sortMs: number; test: MCQTest; endMs: number };
 
-    const rows: StudentRow[] = attempts.map((attempt) => ({
+    const rows: StudentRow[] = boardFilteredAttempts.map((attempt) => ({
       kind: 'attempt',
       sortMs: parseTimestampMs(attempt.submittedAt) ?? 0,
       attempt,
@@ -349,16 +368,16 @@ export function StudentDashboard() {
 
     rows.sort((a, b) => b.sortMs - a.sortMs);
     return rows;
-  }, [attempts, allMissedTests]);
+  }, [boardFilteredAttempts, allMissedTests]);
 
   const answerKeyEligibleAttempts = useMemo(() => {
     const globalAllowed = systemSettings.allowStudentAnswerKeyReview === true;
-    return attempts.filter((attempt) => {
+    return boardFilteredAttempts.filter((attempt) => {
       if (attempt.autoCancelled || !attempt.resultReleased) return false;
       if (!globalAllowed && attempt.answerKeyReleased !== true) return false;
       return activeTestsById.has(attempt.testId);
     });
-  }, [attempts, systemSettings.allowStudentAnswerKeyReview, activeTestsById]);
+  }, [boardFilteredAttempts, systemSettings.allowStudentAnswerKeyReview, activeTestsById]);
 
   const hasAnswerKeyAccess = answerKeyEligibleAttempts.length > 0;
 
@@ -370,14 +389,17 @@ export function StudentDashboard() {
 
   const studentReport = useMemo(() => {
     if (!userProfile) return null;
+    const conductedBoardTests = isRestrictedBoard
+      ? activeTests.filter((t) => isTestBoardAllowed(t.board, activeBoard))
+      : activeTests;
     return buildStudentPerformanceReport({
       student: userProfile,
-      allAttempts: attempts,
-      conductedTests: activeTests,
+      allAttempts: boardFilteredAttempts,
+      conductedTests: conductedBoardTests,
       includeHeldScores: false,
       nowMs,
     });
-  }, [userProfile, attempts, activeTests, nowMs]);
+  }, [userProfile, boardFilteredAttempts, activeTests, isRestrictedBoard, activeBoard, nowMs]);
 
   function isAttemptAnswerKeyAllowed(attempt: TestAttempt): boolean {
     return (
@@ -598,6 +620,17 @@ export function StudentDashboard() {
           <div className="font-display text-base sm:text-lg font-bold text-slate-900 whitespace-nowrap shrink-0 inline-flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-xs bg-gradient-to-br from-blue-600 to-indigo-600 shrink-0" />
             <span>MeritExam</span>
+            {isRestrictedBoard && (
+              <span
+                className={`px-2 py-0.5 text-[11px] font-bold border rounded ${
+                  activeBoard === 'punjab_ptb'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                }`}
+              >
+                {boardBadge}
+              </span>
+            )}
             {isRestrictedEdition && (
               <span className="px-2 py-0.5 text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-200 rounded">
                 {editionBadge}
@@ -644,14 +677,17 @@ export function StudentDashboard() {
             )}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => void logout()}
-            className="px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign Out
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <AccountPasswordButton />
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
         </div>
       </header>
 
@@ -713,9 +749,7 @@ export function StudentDashboard() {
             <div className="text-left md:text-right">
               <p className="text-xs text-slate-500">Admin Examination Policy</p>
               <p className="text-sm font-semibold text-blue-800 mt-0.5">
-                {systemSettings.resultMode === 'instant'
-                  ? 'Option 1: Instant Score & Explanation Mode'
-                  : 'Option 2: Controlled / Admin Result Release Mode'}
+                {getResultModeShortLabel(systemSettings.resultMode)}
               </p>
             </div>
           </div>
@@ -993,8 +1027,17 @@ export function StudentDashboard() {
                               <span>{test.durationMinutes} min</span>
                               <span className="col-span-2 text-slate-500">
                                 By {test.createdByName} ·{' '}
-                                {effectiveMode === 'instant' ? 'Instant Result' : 'Admin Review'}
+                                {effectiveMode === 'instant'
+                                  ? 'Instant Result'
+                                  : effectiveMode === 'instant_per_question'
+                                    ? 'Live Check (Red/Green on Next)'
+                                    : 'Admin Review'}
                               </span>
+                              {test.negativeMarking && (
+                                <span className="col-span-2 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-1">
+                                  Negative Marking: +{test.marksPerQuestion ?? 1} Right · −{test.negativeMarksPerWrong ?? 1} Wrong · 0 Left
+                                </span>
+                              )}
                             </div>
                           </div>
 
@@ -1325,9 +1368,20 @@ export function StudentDashboard() {
                               )}
                             </td>
                             <td className="py-3 px-4 tabular-nums font-semibold text-slate-900">
-                              {attempt.resultReleased
-                                ? `${attempt.obtainedMarks ?? attempt.score} / ${attempt.totalMarks ?? attempt.totalQuestions} (${attempt.percentage}%)`
-                                : 'Held Until Release'}
+                              {attempt.resultReleased ? (
+                                <div>
+                                  <div>
+                                    {attempt.obtainedMarks ?? attempt.score} / {attempt.totalMarks ?? attempt.totalQuestions} ({attempt.percentage}%)
+                                  </div>
+                                  {attempt.negativeMarking && !attempt.autoCancelled && (
+                                    <div className="text-[11px] font-medium text-rose-700 mt-0.5">
+                                      Negative: −{Math.round(breakdown.wrong * (attempt.negativeMarksPerWrong ?? 1) * 100) / 100} ({breakdown.wrong} × −{attempt.negativeMarksPerWrong ?? 1})
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                'Held Until Release'
+                              )}
                             </td>
                             <td className="py-3 px-4 text-xs tabular-nums text-slate-600 whitespace-nowrap">
                               {breakdown.total === 0 ? (

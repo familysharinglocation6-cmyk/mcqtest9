@@ -2,13 +2,22 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   Clock,
+  Copy,
+  Eye,
+  EyeOff,
   GraduationCap,
+  KeyRound,
   LogOut,
+  Mail,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import {
   getActiveEditionClass,
@@ -50,6 +59,11 @@ export function RoleAuthPortal({
     isAdmin,
     isPausedAdmin,
     signInWithGoogle,
+    signInWithEmailPassword,
+    registerWithEmailPassword,
+    sendPasswordReset,
+    sendCurrentUserVerificationEmail,
+    reloadCurrentUser,
     registerRoleAccount,
     updateOwnStudentClass,
     ensureBootstrappedAdmin,
@@ -68,6 +82,11 @@ export function RoleAuthPortal({
   const [mode, setMode] = useState<'login' | 'register'>(
     portalRole === 'admin' ? 'login' : initialMode,
   );
+  const [authMethod, setAuthMethod] = useState<'email' | 'google'>('email');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
   const [grade, setGrade] = useState<GradeLevel | 'All'>(
     isSingleClassEdition
@@ -82,8 +101,67 @@ export function RoleAuthPortal({
   const [subject, setSubject] = useState<SubjectName | 'All'>('Physics');
   const [identifier, setIdentifier] = useState('');
   const [busy, setBusy] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
+  const [providerNotEnabled, setProviderNotEnabled] = useState(false);
+  const [copiedHost, setCopiedHost] = useState(false);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  function applyAuthError(err: unknown, fallback: string) {
+    const rawMsg = err instanceof Error ? err.message : fallback;
+    const code = (err as { code?: string } | null)?.code ?? '';
+    setProviderNotEnabled(false);
+
+    if (code === 'auth/unauthorized-domain' || rawMsg.includes('auth/unauthorized-domain')) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      setUnauthorizedDomainHost(host || 'your-site.netlify.app');
+      setErrorMsg(
+        `This website domain (${host || 'current domain'}) is not authorized yet in Firebase Authentication.`,
+      );
+      return;
+    }
+    setUnauthorizedDomainHost(null);
+
+    if (code === 'auth/operation-not-allowed' || rawMsg.includes('auth/operation-not-allowed')) {
+      setProviderNotEnabled(true);
+      setErrorMsg(
+        'Email/Password sign-in is not enabled yet in Firebase Console for this project.',
+      );
+      return;
+    }
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      setErrorMsg(
+        'Invalid email or password. If you previously registered with Gmail (Google), click "Continue with Google" below.',
+      );
+      return;
+    }
+    if (code === 'auth/email-already-in-use') {
+      setErrorMsg(
+        'An account with this email already exists. Switch to the Login tab (or sign in with Google if you used Gmail earlier).',
+      );
+      return;
+    }
+    if (code === 'auth/weak-password') {
+      setErrorMsg('Password must be at least 6 characters long.');
+      return;
+    }
+    if (code === 'auth/invalid-email') {
+      setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+    if (code === 'auth/too-many-requests') {
+      setErrorMsg('Too many attempts. Please wait a minute or use Forgot Password.');
+      return;
+    }
+
+    setErrorMsg(rawMsg || fallback);
+  }
 
   useEffect(() => {
     if (singleLockedGrade) {
@@ -124,9 +202,46 @@ export function RoleAuthPortal({
         ? 'bg-gradient-to-r from-teal-700 to-emerald-700 hover:from-teal-800 hover:to-emerald-800'
         : 'bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700';
 
-  async function handleLoginSubmit(e: React.FormEvent) {
+  async function handleEmailLoginSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
+    setUnauthorizedDomainHost(null);
+    setProviderNotEnabled(false);
+    setInfoMsg(null);
+
+    if (!email.trim() || !password) {
+      setErrorMsg('Please enter both your email address and password.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const user = await signInWithEmailPassword(email, password);
+      if (portalRole === 'admin') {
+        if (!user.emailVerified) {
+          setInfoMsg(
+            'Your email address is not verified yet. Please verify your email below to unlock Administrator access.',
+          );
+          return;
+        }
+        const ok = await ensureBootstrappedAdmin(user);
+        if (!ok) {
+          setErrorMsg(
+            'This account does not have Administrator privileges. Sign in with an authorized Admin account or ask a Main Admin to grant access.',
+          );
+        }
+      }
+    } catch (err) {
+      applyAuthError(err, 'Email sign-in failed. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogleLoginClick() {
+    setErrorMsg(null);
+    setUnauthorizedDomainHost(null);
+    setProviderNotEnabled(false);
     setInfoMsg(null);
     setBusy(true);
     try {
@@ -140,15 +255,42 @@ export function RoleAuthPortal({
         }
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
+      applyAuthError(err, 'Google sign-in failed. Please try again.');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleForgotPassword() {
+    setErrorMsg(null);
+    setUnauthorizedDomainHost(null);
+    setProviderNotEnabled(false);
+    setInfoMsg(null);
+
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setErrorMsg('Enter your registered email address first, then click Forgot Password.');
+      return;
+    }
+
+    setResetBusy(true);
+    try {
+      await sendPasswordReset(cleanEmail);
+      setInfoMsg(
+        `Password reset email sent to ${cleanEmail}. Check your inbox (and spam folder) to set a new password.`,
+      );
+    } catch (err) {
+      applyAuthError(err, 'Unable to send password reset email.');
+    } finally {
+      setResetBusy(false);
     }
   }
 
   async function handleRegisterSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
+    setUnauthorizedDomainHost(null);
+    setProviderNotEnabled(false);
     setInfoMsg(null);
 
     if (portalRole === 'admin') return;
@@ -166,15 +308,36 @@ export function RoleAuthPortal({
       return;
     }
 
+    if (!firebaseUser && authMethod === 'email') {
+      const cleanEmail = email.trim();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        setErrorMsg('Please enter a valid email address.');
+        return;
+      }
+      if (password.length < 6) {
+        setErrorMsg('Password must be at least 6 characters long.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setErrorMsg('Passwords do not match.');
+        return;
+      }
+    }
+
     setBusy(true);
     try {
-      const user = firebaseUser ?? (await signInWithGoogle());
+      const user =
+        firebaseUser ??
+        (authMethod === 'email'
+          ? await registerWithEmailPassword(email, password, cleanName)
+          : await signInWithGoogle());
       const account = await registerRoleAccount({
         role: portalRole,
         fullName: cleanName || user.displayName || 'Applicant',
         grade: portalRole === 'student' ? (isSingleStudentGrade(grade) ? grade : '9th') : grade,
         subject,
         identifier: identifier.trim(),
+        authUser: user,
       });
       if (account.status === 'pending') {
         setInfoMsg(
@@ -182,7 +345,7 @@ export function RoleAuthPortal({
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Registration failed.');
+      applyAuthError(err, 'Registration failed.');
     } finally {
       setBusy(false);
     }
@@ -467,30 +630,100 @@ export function RoleAuthPortal({
     }
   }
 
-  // Case 3: Admin portal signed-in non-admin or paused admin user
+  // Case 3: Admin portal signed-in non-admin, unverified email admin, or paused admin user
   if (firebaseUser && portalRole === 'admin' && !isAdmin) {
+    const needsEmailVerify = !firebaseUser.emailVerified;
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50/40 to-teal-50/40 flex flex-col">
         <TopBar onBack={onBack} portalRole={portalRole} onSwitchPortal={onSwitchPortal} />
         <div className="flex-1 flex items-center justify-center p-6">
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden max-w-lg w-full shadow-sm">
-            <div className={`h-1.5 w-full bg-gradient-to-r ${isPausedAdmin ? 'from-amber-500 to-orange-600' : 'from-red-600 to-amber-600'}`} />
+            <div className={`h-1.5 w-full bg-gradient-to-r ${isPausedAdmin || needsEmailVerify ? 'from-amber-500 to-orange-600' : 'from-red-600 to-amber-600'}`} />
             <div className="p-8">
-              <div className={`w-11 h-11 rounded-lg border flex items-center justify-center mb-5 ${isPausedAdmin ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-red-50 border-red-200 text-red-700'}`}>
-                <ShieldAlert className="w-5 h-5" />
+              <div className={`w-11 h-11 rounded-lg border flex items-center justify-center mb-5 ${isPausedAdmin || needsEmailVerify ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-red-50 border-red-200 text-red-700'}`}>
+                {needsEmailVerify ? <Mail className="w-5 h-5" /> : <ShieldAlert className="w-5 h-5" />}
               </div>
               <h2 className="font-display text-2xl font-bold text-slate-900">
                 {isPausedAdmin
                   ? 'Administrator Access Temporarily Paused'
-                  : 'Administrator Authorization Required'}
+                  : needsEmailVerify
+                    ? 'Verify Your Admin Email Address'
+                    : 'Administrator Authorization Required'}
               </h2>
               <p className="text-sm text-slate-600 mt-2 leading-relaxed">
                 Signed in as <span className="font-semibold text-slate-900">{firebaseUser.email}</span>.{' '}
                 {isPausedAdmin
                   ? 'Your administrator privileges have been temporarily paused by a Main Administrator. You cannot generate papers, approve accounts, or manage tests until your access is resumed.'
-                  : 'This account is not listed in the verified Administrators registry.'}
+                  : needsEmailVerify
+                    ? 'For security, Administrator access via Email & Password requires a verified email address. Click Send Verification Email, open the link in your inbox, and then click Refresh Access.'
+                    : 'This account is not listed in the verified Administrators registry.'}
               </p>
+
+              {errorMsg && (
+                <div className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                  {errorMsg}
+                </div>
+              )}
+              {infoMsg && (
+                <div className="mt-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                  {infoMsg}
+                </div>
+              )}
+
               <div className="mt-6 flex flex-wrap items-center gap-3">
+                {needsEmailVerify && !isPausedAdmin && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={verifyBusy}
+                      onClick={async () => {
+                        setErrorMsg(null);
+                        setInfoMsg(null);
+                        setVerifyBusy(true);
+                        try {
+                          await sendCurrentUserVerificationEmail();
+                          setInfoMsg(`Verification email sent to ${firebaseUser.email}. Open the link in your inbox, then click "I Verified — Refresh Access".`);
+                        } catch (err) {
+                          applyAuthError(err, 'Could not send verification email.');
+                        } finally {
+                          setVerifyBusy(false);
+                        }
+                      }}
+                      className="px-4 py-2 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-60 rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Mail className="w-4 h-4" />
+                      {verifyBusy ? 'Sending...' : 'Send Verification Email'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={verifyBusy}
+                      onClick={async () => {
+                        setErrorMsg(null);
+                        setInfoMsg(null);
+                        setVerifyBusy(true);
+                        try {
+                          const verified = await reloadCurrentUser();
+                          if (verified && auth.currentUser) {
+                            const ok = await ensureBootstrappedAdmin(auth.currentUser);
+                            if (!ok) {
+                              setErrorMsg('Email verified, but this account does not have Administrator privileges.');
+                            }
+                          } else {
+                            setErrorMsg('Email is not marked verified yet. Please click the link sent to your email first.');
+                          }
+                        } catch (err) {
+                          applyAuthError(err, 'Unable to refresh verification status.');
+                        } finally {
+                          setVerifyBusy(false);
+                        }
+                      }}
+                      className="px-4 py-2 text-sm font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 disabled:opacity-60 rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      I Verified — Refresh Access
+                    </button>
+                  </>
+                )}
                 {userProfile && userProfile.role !== 'admin' && (
                   <button
                     type="button"
@@ -584,9 +817,75 @@ export function RoleAuthPortal({
             )}
 
             {errorMsg && (
-              <div className="mb-5 p-3.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800 flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
+              <div className="mb-5 p-3.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800 space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+                {unauthorizedDomainHost && (
+                  <div className="pl-6 space-y-2 text-xs text-red-900">
+                    <p>
+                      Active Firebase Project in this build:{' '}
+                      <code className="px-1.5 py-0.5 bg-white border border-red-200 rounded font-mono font-bold text-red-950">
+                        {firebaseConfig.projectId}
+                      </code>{' '}
+                      (<span className="font-mono">{firebaseConfig.authDomain}</span>)
+                    </p>
+                    <p>
+                      1) If this is NOT your new Firebase project, update{' '}
+                      <code className="font-mono font-semibold">firebase-applet-config.json</code> on GitHub with your new project&apos;s config.
+                      <br />
+                      2) Otherwise, open Firebase Console for{' '}
+                      <strong>{firebaseConfig.projectId}</strong> →{' '}
+                      <strong>Authentication → Settings → Authorized domains</strong> → click{' '}
+                      <strong>Add domain</strong> and paste:
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="px-2 py-1 bg-white border border-red-200 rounded font-mono text-red-950 select-all">
+                        {unauthorizedDomainHost}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(unauthorizedDomainHost);
+                          setCopiedHost(true);
+                          setTimeout(() => setCopiedHost(false), 2000);
+                        }}
+                        className="px-2 py-1 text-[11px] font-semibold bg-white border border-red-300 hover:bg-red-100 rounded inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedHost ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        {copiedHost ? 'Copied' : 'Copy Domain'}
+                      </button>
+                      <a
+                        href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-2 py-1 text-[11px] font-semibold text-white bg-red-700 hover:bg-red-800 rounded"
+                      >
+                        Open Firebase Authorized Domains
+                      </a>
+                    </div>
+                  </div>
+                )}
+                {providerNotEnabled && (
+                  <div className="pl-6 space-y-2 text-xs text-red-900">
+                    <p>
+                      To enable Email &amp; Password sign-in in Firebase project{' '}
+                      <code className="px-1.5 py-0.5 bg-white border border-red-200 rounded font-mono font-bold text-red-950">
+                        {firebaseConfig.projectId}
+                      </code>
+                      : open <strong>Authentication → Sign-in method → Add new provider → Email/Password</strong>, turn it <strong>Enable</strong>, and click <strong>Save</strong>.
+                    </p>
+                    <a
+                      href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-block px-2.5 py-1 text-[11px] font-semibold text-white bg-red-700 hover:bg-red-800 rounded"
+                    >
+                      Open Firebase Sign-in Providers
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 
@@ -617,26 +916,98 @@ export function RoleAuthPortal({
             )}
 
             {mode === 'login' || portalRole === 'admin' ? (
-              <form onSubmit={handleLoginSubmit} className="space-y-4">
+              <div className="space-y-4">
                 <p className="text-sm text-slate-600 leading-relaxed">
                   {portalRole === 'admin'
-                    ? 'Sign in with your verified Administrator Google account to manage account approvals, examination modes, and result publication.'
-                    : `Sign in with the Google account registered for your ${portalRole} profile.`}
+                    ? 'Sign in with your verified Administrator Email & Password or Google (Gmail) account.'
+                    : `Sign in to your ${portalRole} profile using Email & Password or Google (Gmail).`}
                 </p>
 
+                <form onSubmit={handleEmailLoginSubmit} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Email Address
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@example.com"
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-semibold text-slate-700">
+                        Password
+                      </label>
+                      <button
+                        type="button"
+                        disabled={resetBusy}
+                        onClick={() => void handleForgotPassword()}
+                        className="text-xs font-medium text-blue-700 hover:underline disabled:opacity-60 cursor-pointer"
+                      >
+                        {resetBusy ? 'Sending reset...' : 'Forgot Password?'}
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Enter your password"
+                        className="w-full px-3.5 py-2 pr-10 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className={`w-full py-2.5 px-4 text-sm font-semibold text-white ${rolePrimaryBtn} disabled:opacity-60 rounded-lg transition-all inline-flex items-center justify-center gap-2 cursor-pointer`}
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    {busy ? 'Signing In...' : 'Sign In with Email & Password'}
+                  </button>
+                </form>
+
+                <div className="relative flex items-center py-1">
+                  <div className="flex-grow border-t border-slate-200" />
+                  <span className="shrink-0 mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Or
+                  </span>
+                  <div className="flex-grow border-t border-slate-200" />
+                </div>
+
                 <button
-                  type="submit"
+                  type="button"
                   disabled={busy}
-                  className={`w-full py-2.5 px-4 text-sm font-semibold text-white ${rolePrimaryBtn} disabled:opacity-60 rounded-lg transition-all cursor-pointer`}
+                  onClick={() => void handleGoogleLoginClick()}
+                  className="w-full py-2.5 px-4 text-sm font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-all cursor-pointer"
                 >
-                  {busy ? 'Authenticating...' : `Continue with Google (${portalRole === 'admin' ? 'Admin' : portalRole === 'teacher' ? 'Teacher' : 'Student'} Login)`}
+                  {busy
+                    ? 'Authenticating...'
+                    : `Continue with Google / Gmail (${portalRole === 'admin' ? 'Admin' : portalRole === 'teacher' ? 'Teacher' : 'Student'})`}
                 </button>
-              </form>
+              </div>
             ) : (
               <form onSubmit={handleRegisterSubmit} className="space-y-4">
-                {firebaseUser && (
+                {firebaseUser ? (
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs text-slate-600">
-                    <span>Authenticated Google email: <strong className="text-slate-900">{firebaseUser.email}</strong></span>
+                    <span>Authenticated email: <strong className="text-slate-900">{firebaseUser.email}</strong></span>
                     <button
                       type="button"
                       onClick={() => void logout()}
@@ -644,6 +1015,101 @@ export function RoleAuthPortal({
                     >
                       Switch
                     </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMethod('email');
+                          setErrorMsg(null);
+                        }}
+                        className={`py-1.5 text-xs font-semibold rounded-md transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                          authMethod === 'email'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Email &amp; Password
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMethod('google');
+                          setErrorMsg(null);
+                        }}
+                        className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          authMethod === 'google'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Google (Gmail)
+                      </button>
+                    </div>
+
+                    {authMethod === 'email' && (
+                      <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Email Address
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            autoComplete="email"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="student@example.com"
+                            className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1">
+                              Password (min 6 chars)
+                            </label>
+                            <div className="relative">
+                              <input
+                                type={showPassword ? 'text' : 'password'}
+                                required
+                                minLength={6}
+                                autoComplete="new-password"
+                                value={password}
+                                onChange={(e) => setPassword(e.target.value)}
+                                placeholder="Create password"
+                                className="w-full px-3.5 py-2 pr-9 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowPassword((prev) => !prev)}
+                                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                              >
+                                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              </button>
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1">
+                              Confirm Password
+                            </label>
+                            <input
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              autoComplete="new-password"
+                              value={confirmPassword}
+                              onChange={(e) => setConfirmPassword(e.target.value)}
+                              placeholder="Re-enter password"
+                              className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -751,7 +1217,9 @@ export function RoleAuthPortal({
                     ? 'Submitting Registration...'
                     : firebaseUser
                       ? `Submit ${portalRole === 'student' ? 'Student' : 'Teacher'} Registration`
-                      : `Register with Google (${portalRole === 'student' ? 'Student' : 'Teacher'})`}
+                      : authMethod === 'email'
+                        ? `Register with Email & Password (${portalRole === 'student' ? 'Student' : 'Teacher'})`
+                        : `Register with Google (${portalRole === 'student' ? 'Student' : 'Teacher'})`}
                 </button>
               </form>
             )}

@@ -44,14 +44,14 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
 
   const linksSummaryText = useMemo(() => {
     const lines = [
-      'MeritExam — Portal Links (SSC, HSSC, Class-Wise & Complete)',
+      'MeritExam — Portal Links (Federal Only, Punjab Only, SSC, HSSC, Class-Wise & Complete)',
       '====================================================================',
       ...CLASS_EDITIONS.map(
         (ed, idx) =>
           `${idx + 1}. ${ed.title} / ${ed.urduTitle}\n   ${origin}${ed.slug}`,
       ),
       '',
-      'نوٹ: SSC (9th & 10th)، HSSC (1st & 2nd Year)، انفرادی کلاسز اور مکمل پورٹل کے لنکس یہاں موجود ہیں۔',
+      'نوٹ: فیڈرل بورڈ (صرف فیڈرل) اور پنجاب بورڈ (صرف پنجاب) کی چاروں کلاسز کے علیحدہ پورٹل اور ZIPs یہاں موجود ہیں۔',
     ];
     return lines.join('\n');
   }, [origin]);
@@ -69,14 +69,15 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
     setDownloadingKey(ed.queryKey);
     try {
       const idToken = await getIdToken();
-      const response = await fetch(
-        `/api/admin/export-zip?class=${encodeURIComponent(ed.queryKey)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${idToken}`,
-          },
+      const params = new URLSearchParams({
+        class: ed.queryKey,
+        board: ed.board ?? 'All',
+      });
+      const response = await fetch(`/api/admin/export-zip?${params.toString()}`, {
+        headers: {
+          Authorization: `Bearer ${idToken}`,
         },
-      );
+      });
       if (!response.ok) {
         const data = (await response.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || `Failed to download ${ed.zipFilename}.`);
@@ -105,6 +106,44 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
     }
   }
 
+  async function handleDownloadPatchZip() {
+    setDownloadError(null);
+    setDownloadingKey('patch_only');
+    try {
+      const idToken = await getIdToken();
+      const response = await fetch('/api/admin/export-patch-zip', {
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Failed to download updated files ZIP.');
+      }
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('zip') && !contentType.includes('octet-stream')) {
+        throw new Error(
+          'Patch ZIP export works from your AI Studio Preview link (not static Netlify hosting). Open your AI Studio URL as Admin to download it.',
+        );
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'meritexam-github-update-only.zip';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'Unable to export updated files ZIP.',
+      );
+    } finally {
+      setDownloadingKey(null);
+    }
+  }
+
   return createPortal(
     <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
       <div
@@ -126,7 +165,7 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
                 Portal Links &amp; Separate GitHub Deployment ZIPs
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
-                SSC (9th &amp; 10th), HSSC (1st &amp; 2nd Year), 4 single-class editions, and 1 Complete All-Classes edition.
+                2 separate Board-Locked All-Classes ZIPs (Federal Board Only &amp; Punjab Board Only), plus SSC, HSSC, 4 single-class, and combined packages.
               </p>
             </div>
           </div>
@@ -141,32 +180,45 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
           </button>
         </div>
 
-        {/* Copy All Links Strip */}
+        {/* Copy All Links + Patch ZIP Strip */}
         <div className="px-5 sm:px-6 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
           <p className="text-xs text-slate-600">
-            Share direct links right away, or download pre-locked ZIPs to deploy SSC, HSSC, or single classes on their own GitHub + Domain + Free Firebase.
+            Update an existing GitHub repo safely with <strong>Updated Files Only ZIP</strong> (excludes <code className="font-mono">firebase-applet-config.json</code>), or download full class-locked ZIPs below.
           </p>
-          <button
-            type="button"
-            onClick={() => void handleCopyLink('all_5_links', linksSummaryText)}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-              copiedKey === 'all_5_links'
-                ? 'bg-emerald-700 text-white'
-                : 'bg-gradient-to-r from-blue-700 to-indigo-700 hover:from-blue-800 hover:to-indigo-800 text-white'
-            }`}
-          >
-            {copiedKey === 'all_5_links' ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                All Links Copied!
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                Copy All Links
-              </>
-            )}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={Boolean(downloadingKey)}
+              onClick={() => void handleDownloadPatchZip()}
+              className="px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {downloadingKey === 'patch_only'
+                ? 'Preparing Patch ZIP...'
+                : 'Download Updated Files Only ZIP (GitHub)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyLink('all_5_links', linksSummaryText)}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                copiedKey === 'all_5_links'
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-gradient-to-r from-blue-700 to-indigo-700 hover:from-blue-800 hover:to-indigo-800 text-white'
+              }`}
+            >
+              {copiedKey === 'all_5_links' ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  All Links Copied!
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy All Links
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Content */}
@@ -264,11 +316,11 @@ export function ClassDeploymentsModal({ getIdToken, onClose }: ClassDeploymentsM
           {/* Bilingual Free Scaling Instructions */}
           <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 sm:p-5 space-y-2.5 text-xs text-slate-800">
             <h3 className="font-display text-sm font-bold text-amber-950">
-              How 5 Separate Deployments Multiply Your Free Quota (فری چلانے کا آسان طریقہ)
+              Separate Federal &amp; Punjab All-Classes Packages + Free Scaling (علیحدہ فیڈرل اور پنجاب زپس)
             </h3>
             <p dir="rtl" className="text-right leading-loose text-slate-800">
-              <strong>طریقہ نمبر 1 (فوری استعمال):</strong> اوپر دیے گئے 4 کلاسز کے لنکس (/9th، /10th، /1st-year، /2nd-year) اور 5واں مکمل لنک فوراً شیئر کریں—ہر لنک پر صرف اس کلاس کے طلبہ اور پیپرز کھلیں گے۔<br />
-              <strong>طریقہ نمبر 2 (4 الگ GitHub اکاؤنٹس اور 4 فری ڈومینز پر لگانا):</strong> ہر کلاس کی الگ <strong>ZIP</strong> ڈاؤن لوڈ کریں۔ ہر ZIP پہلے ہی اس ایک کلاس کے لیے لاک ہے۔ جب آپ ہر کلاس کو الگ GitHub + Vercel/Netlify ڈومین + الگ فری Firebase Spark پروجیکٹ اور الگ فری GEMINI_API_KEY پر لگائیں گے تو آپ کو <strong>4 سے 5 گنا زیادہ فری یومیہ گنجائش</strong> ملے گی اور ایک کلاس کے رش سے باقی کلاسز متاثر نہیں ہوں گی۔ ہر ZIP کے اندر مکمل رہنمائی فائل (DEPLOYMENT_GUIDE_URDU_ENGLISH.txt) بھی شامل ہے۔
+              <strong>1. دو علیحدہ All-Classes زپس (فیڈرل بمقابلہ پنجاب):</strong> پہلے دو آپشنز میں سے <strong>Federal Board Only ZIP</strong> میں چاروں کلاسز (9th، 10th، 1st Year، 2nd Year) صرف فیڈرل بورڈ (FBISE / NBF) کے لیے ہیں اور اس میں پنجاب بورڈ بالکل موجود نہیں۔ اسی طرح <strong>Punjab Board Only ZIP</strong> میں چاروں کلاسز صرف پنجاب بورڈ (BISE / PTB) کے لیے ہیں اور اس میں فیڈرل بورڈ / NBF کا کوئی تعلق نہیں۔<br />
+              <strong>2. الگ GitHub اور ڈومین پر فری Deploy:</strong> ہر ZIP پہلے سے متعلقہ بورڈ یا کلاس کے لیے لاک ہے۔ اس کو الگ GitHub ریپوزٹری + Vercel/Netlify ڈومین + الگ فری Firebase اور GEMINI_API_KEY پر لگا کر آپ بالکل الگ ویب سائٹس چلا سکتے ہیں۔ ہر ZIP میں مکمل رہنمائی فائل (DEPLOYMENT_GUIDE_URDU_ENGLISH.txt) موجود ہے۔
             </p>
           </div>
         </div>

@@ -1,8 +1,13 @@
 import React, { useState } from 'react';
-import { CalendarClock, Check, CopyPlus, X } from 'lucide-react';
+import { CalendarClock, Check, CopyPlus, Shuffle, X } from 'lucide-react';
 import { GRADE_LABELS, GradeLevel, MCQTest } from '../types';
 import { getActiveEditionClass, getEditionAllowedGrades } from '../config/appEdition';
-import { publishMCQTest, updateTestScheduleAndAccess } from '../services/mcqService';
+import { useAuth } from '../context/AuthContext';
+import {
+  publishMCQTest,
+  recordTeacherActivity,
+  updateTestScheduleAndAccess,
+} from '../services/mcqService';
 
 interface ScheduleAccessModalProps {
   test: MCQTest;
@@ -31,6 +36,7 @@ export function ScheduleAccessModal({
   currentUser,
   onClose,
 }: ScheduleAccessModalProps) {
+  const { firebaseUser, userProfile } = useAuth();
   const [isActive, setIsActive] = useState(initialActive ?? test.isActive);
   const [allowedGrades, setAllowedGrades] = useState<GradeLevel[]>(
     test.allowedGrades && test.allowedGrades.length > 0 ? test.allowedGrades : [test.grade],
@@ -42,6 +48,11 @@ export function ScheduleAccessModal({
     expiredNotice ? '' : isoToLocalInput(test.scheduledEndAt),
   );
   const [createFreshReTest, setCreateFreshReTest] = useState(false);
+  const [negativeMarking, setNegativeMarking] = useState(Boolean(test.negativeMarking));
+  const [negativeMarksPerWrong, setNegativeMarksPerWrong] = useState<number>(
+    test.negativeMarksPerWrong && test.negativeMarksPerWrong > 0 ? test.negativeMarksPerWrong : 1,
+  );
+  const [shuffleQuestions, setShuffleQuestions] = useState(Boolean(test.shuffleQuestions));
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -92,7 +103,7 @@ export function ScheduleAccessModal({
     setSaving(true);
     try {
       if (createFreshReTest && currentUser) {
-        await publishMCQTest({
+        const created = await publishMCQTest({
           title: test.title.includes('(Re-Test)') ? test.title : `${test.title} (Re-Test)`,
           board: test.board,
           schoolName: test.schoolName,
@@ -104,6 +115,8 @@ export function ScheduleAccessModal({
           difficulty: test.difficulty,
           durationMinutes: test.durationMinutes,
           marksPerQuestion: test.marksPerQuestion,
+          negativeMarking,
+          negativeMarksPerWrong: negativeMarking ? negativeMarksPerWrong : 0,
           questions: test.questions,
           shortQuestions: test.shortQuestions,
           longQuestions: test.longQuestions,
@@ -111,7 +124,8 @@ export function ScheduleAccessModal({
           longChoiceNote: test.longChoiceNote,
           sectionATimeMinutes: test.sectionATimeMinutes,
           patternLabel: test.patternLabel,
-          deliveryMode: currentUser.role === 'admin' ? test.deliveryMode : 'inherit',
+          deliveryMode: test.deliveryMode,
+          shuffleQuestions,
           isActive,
           scheduledReleaseAt: startIso,
           scheduledEndAt: endIso,
@@ -120,6 +134,23 @@ export function ScheduleAccessModal({
           createdByName: currentUser.name,
           createdByRole: currentUser.role,
         });
+        const teacherEmail = firebaseUser?.email || userProfile?.email || '';
+        if (currentUser.role === 'teacher' && teacherEmail) {
+          void recordTeacherActivity({
+            teacherId: currentUser.uid,
+            teacherName: currentUser.name,
+            teacherEmail,
+            action: isActive ? 'paper_published' : 'paper_saved_draft',
+            paperTitle: created.title,
+            grade: test.grade,
+            subject: test.subject,
+            board: test.board,
+            mcqCount: test.questionCount ?? test.questions?.length ?? 0,
+            shortCount: test.shortQuestions?.length ?? test.shortQuestionCount ?? 0,
+            longCount: test.longQuestions?.length ?? test.longQuestionCount ?? 0,
+            testId: created.id,
+          }).catch(() => {});
+        }
       } else {
         await updateTestScheduleAndAccess(test.id, {
           isActive,
@@ -127,7 +158,28 @@ export function ScheduleAccessModal({
           scheduledEndAt: endIso,
           allowedGrades: nextAllowedGrades,
           fallbackGrade: test.grade,
+          negativeMarking,
+          negativeMarksPerWrong: negativeMarking ? negativeMarksPerWrong : 0,
+          shuffleQuestions,
+          previousShuffleQuestions: Boolean(test.shuffleQuestions),
         });
+        const teacherEmail = firebaseUser?.email || userProfile?.email || '';
+        if (currentUser?.role === 'teacher' && !test.isActive && isActive && teacherEmail) {
+          void recordTeacherActivity({
+            teacherId: currentUser.uid,
+            teacherName: currentUser.name,
+            teacherEmail,
+            action: 'paper_published',
+            paperTitle: test.title,
+            grade: test.grade,
+            subject: test.subject,
+            board: test.board,
+            mcqCount: test.questionCount ?? test.questions?.length ?? 0,
+            shortCount: test.shortQuestions?.length ?? test.shortQuestionCount ?? 0,
+            longCount: test.longQuestions?.length ?? test.longQuestionCount ?? 0,
+            testId: test.id,
+          }).catch(() => {});
+        }
       }
       onClose();
     } catch (err) {
@@ -236,6 +288,64 @@ export function ScheduleAccessModal({
                 );
               })}
             </div>
+          </div>
+
+          {(test.questionCount > 0 || (test.questions?.length ?? 0) > 0) && (
+            <div className={`p-3 rounded-lg border space-y-2 ${negativeMarking ? 'bg-rose-50/80 border-rose-200' : 'bg-slate-50 border-slate-200'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={negativeMarking}
+                    onChange={(e) => setNegativeMarking(e.target.checked)}
+                    className="w-4 h-4 accent-rose-700"
+                  />
+                  Enable Negative Marking on Wrong MCQs
+                </label>
+                {negativeMarking && (
+                  <select
+                    value={negativeMarksPerWrong}
+                    onChange={(e) => setNegativeMarksPerWrong(Number(e.target.value))}
+                    aria-label="Penalty marks per wrong MCQ"
+                    className="px-2 py-1 text-xs font-semibold bg-white border border-rose-300 text-rose-900 rounded-md tabular-nums"
+                  >
+                    <option value={0.25}>-0.25 / Wrong</option>
+                    <option value={0.5}>-0.5 / Wrong</option>
+                    <option value={1}>-1 / Wrong</option>
+                    <option value={2}>-2 / Wrong</option>
+                  </select>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-600 tabular-nums">
+                {negativeMarking
+                  ? `Correct: +${test.marksPerQuestion ?? 1} · Wrong: -${negativeMarksPerWrong} · Unanswered: 0`
+                  : `No negative marking (Correct: +${test.marksPerQuestion ?? 1}, Wrong: 0)`}
+              </p>
+            </div>
+          )}
+
+          <div
+            className={`p-3 rounded-lg border space-y-1.5 ${
+              shuffleQuestions ? 'bg-indigo-50/80 border-indigo-200' : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={shuffleQuestions}
+                  onChange={(e) => setShuffleQuestions(e.target.checked)}
+                  className="w-4 h-4 accent-indigo-700"
+                />
+                <Shuffle className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                In-Room Exam Mode: Unique Question Order per Student
+              </label>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              {shuffleQuestions
+                ? 'ON — Students get the exact same questions, but Q1, Q2, Q3 order is shuffled uniquely for every student so students sitting together cannot ask by question number.'
+                : 'OFF — Standard same question order (Q1, Q2, ...) for all students (suitable when attempting separately from home).'}
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
